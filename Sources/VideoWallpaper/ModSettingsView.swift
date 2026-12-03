@@ -1,0 +1,172 @@
+import SwiftUI
+import AppKit
+
+struct SettingsView: View {
+    @ObservedObject var store: SettingsStore
+    var body: some View {
+        TabView {
+            LayersSettingsView(store: store).tabItem { Text("Layers & Widgets") }
+            ModsSettingsView(store: store).tabItem { Text("Mods") }
+        }
+        .frame(minWidth: 540, minHeight: 640)
+    }
+}
+
+struct ModsSettingsView: View {
+    @ObservedObject var store: SettingsStore
+    @ObservedObject var library = ModLibrary.shared
+    @State private var message = ""
+    @State private var showMessage = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                GroupBox(label: Text("Mod library").font(.headline)) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Button("Import mod…", action: pick)
+                            Button("Open mods folder") { NSWorkspace.shared.open(library.modsDir) }
+                            Button("Reload") { library.reload() }
+                        }
+                        Text("Drop a .zip / .vwmod file or a folder anywhere on this tab.")
+                            .font(.caption).foregroundColor(.secondary)
+                        ForEach(library.mods) { mod in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(mod.manifest.name).bold()
+                                    Text("\(mod.manifest.author ?? "unknown") · v\(mod.manifest.version ?? "1")")
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Button("Add behind") { add(mod, .middle) }
+                                Button("Add in front") { add(mod, .top) }
+                                Button("Delete") { library.delete(mod) }
+                            }
+                        }
+                    }.padding(6)
+                }
+
+                GroupBox(label: Text("Active mods").font(.headline)) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if store.mods.isEmpty {
+                            Text("None yet. Add one from the library above.").foregroundColor(.secondary)
+                        }
+                        ForEach($store.mods) { $m in
+                            ModInstanceEditor(inst: $m, mod: library.mod(m.modID)) {
+                                store.mods.removeAll { $0.id == m.id }
+                            }
+                            Divider()
+                        }
+                    }.padding(6)
+                }
+            }.padding(20)
+        }
+        .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
+            for p in providers {
+                p.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
+                    var url: URL?
+                    if let d = item as? Data { url = URL(dataRepresentation: d, relativeTo: nil) }
+                    else if let u = item as? URL { url = u }
+                    if let u = url { DispatchQueue.main.async { importURL(u) } }
+                }
+            }
+            return true
+        }
+        .alert(isPresented: $showMessage) { Alert(title: Text(message)) }
+    }
+
+    private func pick() {
+        let p = NSOpenPanel()
+        p.allowedFileTypes = ["zip", "vwmod"]
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        if p.runModal() == .OK, let u = p.url { importURL(u) }
+    }
+
+    private func importURL(_ u: URL) {
+        switch library.importMod(from: u) {
+        case .success(let m): message = "Imported \(m.name)"
+        case .failure(let e): message = e.localizedDescription
+        }
+        showMessage = true
+    }
+
+    private func add(_ mod: InstalledMod, _ layer: ModLayer) {
+        var inst = ModInstance(modID: mod.id, layer: layer)
+        if let w = mod.manifest.width { inst.w = w }
+        if let h = mod.manifest.height { inst.h = h }
+        store.mods.append(inst)
+    }
+}
+
+struct ModInstanceEditor: View {
+    @Binding var inst: ModInstance
+    let mod: InstalledMod?
+    var onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Toggle(mod?.manifest.name ?? "Missing mod: \(inst.modID)", isOn: $inst.enabled).font(.headline)
+                Spacer()
+                Button("Remove", action: onRemove)
+            }
+            Picker("Layer", selection: $inst.layer) {
+                ForEach(ModLayer.allCases) { Text($0.title).tag($0) }
+            }.pickerStyle(SegmentedPickerStyle())
+            row("X", $inst.x, 0...1)
+            row("Y", $inst.y, 0...1)
+            row("Width", $inst.w, 60...2000)
+            row("Height", $inst.h, 60...1400)
+            row("Opacity", $inst.opacity, 0.1...1)
+            if let opts = mod?.manifest.options, !opts.isEmpty {
+                Text("Options").font(.subheadline).padding(.top, 4)
+                ForEach(opts) { OptionControl(opt: $0, values: $inst.options) }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>) -> some View {
+        HStack { Text(label).frame(width: 60, alignment: .leading); Slider(value: v, in: r) }
+    }
+}
+
+/// Settings controls generated from a mod's manifest options.
+struct OptionControl: View {
+    let opt: ModOption
+    @Binding var values: [String: Scalar]
+
+    private var current: Scalar { values[opt.id] ?? opt.defaultValue }
+    private var label: String { opt.label ?? opt.id }
+
+    private var str: Binding<String> {
+        Binding(get: { if case .s(let v) = current { return v }; return "" },
+                set: { values[opt.id] = .s($0) })
+    }
+    private var num: Binding<Double> {
+        Binding(get: { if case .n(let v) = current { return v }; return 0 },
+                set: { values[opt.id] = .n($0) })
+    }
+    private var bool: Binding<Bool> {
+        Binding(get: { if case .b(let v) = current { return v }; return false },
+                set: { values[opt.id] = .b($0) })
+    }
+
+    var body: some View {
+        switch opt.type {
+        case "color":
+            ColorPicker(label, selection: Binding(get: { Color(hex: str.wrappedValue) },
+                                                  set: { str.wrappedValue = $0.hex }))
+        case "number":
+            HStack {
+                Text(label).frame(width: 110, alignment: .leading)
+                Slider(value: num, in: (opt.min ?? 0)...(opt.max ?? 100))
+                Text(String(format: "%.1f", num.wrappedValue)).frame(width: 44)
+            }
+        case "bool":
+            Toggle(label, isOn: bool)
+        default:
+            TextField(label, text: str)
+        }
+    }
+}

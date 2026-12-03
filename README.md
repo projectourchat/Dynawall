@@ -8,11 +8,9 @@ Layer stack, bottom to top:
 5. **Mods set to "In front of subject"**
 
 ## Build
-- GitHub: push to GitHub (or open a pull request). The **Build macOS app** workflow builds an unsigned universal app for Apple silicon and Intel, then uploads `VideoWallpaper-macOS-universal` in the Actions run.
-- Local: `./scripts/build_app.sh` on macOS with Xcode installed.
+- GitHub: push, then download the `VideoWallpaper` artifact from the Actions tab.
+- Local: `./scripts/build_app.sh` (Xcode / Swift 5.5+).
 - Unsigned app: right-click > Open, or `xattr -cr VideoWallpaper.app`.
-
-The CI artifact is ad-hoc signed for testing, not Developer ID signed or notarized. macOS may require you to right-click the app and choose **Open** on first launch.
 
 ## Foreground video
 H.264 MP4 has no transparency. Use HEVC with alpha (.mov) or ProRes 4444.

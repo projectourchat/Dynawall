@@ -1,0 +1,73 @@
+import Foundation
+import IOKit.ps
+import Combine
+
+struct SystemStats: Codable, Equatable {
+    var cpu: Double = 0
+    var memory: Double = 0
+    var battery: Double? = nil
+    var charging: Bool = false
+}
+
+final class SystemMonitor: ObservableObject {
+    static let shared = SystemMonitor()
+    @Published var stats = SystemStats()
+    @Published var paused = false
+    private var prev: (busy: UInt64, total: UInt64)?
+
+    private init() {
+        tick()
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    private func tick() {
+        var s = SystemStats()
+        s.cpu = cpu()
+        s.memory = memory()
+        if let b = battery() { s.battery = b.0; s.charging = b.1 }
+        stats = s
+    }
+
+    private func cpu() -> Double {
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        var info = host_cpu_load_info()
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+            }
+        }
+        guard r == KERN_SUCCESS else { return 0 }
+        let t = info.cpu_ticks   // user, system, idle, nice
+        let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3)
+        let total = busy + UInt64(t.2)
+        defer { prev = (busy, total) }
+        guard let p = prev, total > p.total else { return 0 }
+        return Double(busy - p.busy) / Double(total - p.total) * 100
+    }
+
+    private func memory() -> Double {
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        var s = vm_statistics64()
+        let r = withUnsafeMutablePointer(to: &s) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+            }
+        }
+        guard r == KERN_SUCCESS else { return 0 }
+        let pages = UInt64(s.active_count) + UInt64(s.wire_count) + UInt64(s.compressor_page_count)
+        return Double(pages) * Double(getpagesize()) / Double(ProcessInfo.processInfo.physicalMemory) * 100
+    }
+
+    private func battery() -> (Double, Bool)? {
+        guard let snap = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(snap)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for ps in list {
+            if let d = IOPSGetPowerSourceDescription(snap, ps)?.takeUnretainedValue() as? [String: Any],
+               let cur = d[kIOPSCurrentCapacityKey] as? Int,
+               let mx = d[kIOPSMaxCapacityKey] as? Int, mx > 0 {
+                return (Double(cur) / Double(mx) * 100, (d[kIOPSIsChargingKey] as? Bool) ?? false)
+            }
+        }
+        return nil
+    }
+}
