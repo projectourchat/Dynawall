@@ -12,5 +12,8 @@
     <key>LSUIElement</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>VideoWallpaper reads the current track from Music and Spotify to show it on your wallpaper.</string>
+    <key>NSMicrophoneUsageDescription</key><string>VideoWallpaper can listen to an input device (such as BlackHole) to make wallpapers react to audio.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>VideoWallpaper analyses audio so wallpapers can react to music. Nothing is recorded.</string>
 </dict>
 </plist>
