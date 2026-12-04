@@ -7,8 +7,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build universal .app
-        run: ./scripts/build_app.sh
+      - name: Build Intel (x86_64) .app
+        run: bash scripts/build_app.sh
       - uses: actions/upload-artifact@v4
         with:
           name: VideoWallpaper
