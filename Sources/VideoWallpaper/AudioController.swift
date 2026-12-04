@@ -74,16 +74,17 @@ final class AudioController: ObservableObject {
         }
         sc = cap
         status = "Starting…"
-        Task { [weak self] in
+        Task {
+            var failure: String? = nil
             do {
                 try await cap.start(bundleID: bundleID)
-                await MainActor.run { if self?.generation == gen { self?.status = "Capturing \(name)" } }
             } catch {
-                await MainActor.run {
-                    if self?.generation == gen {
-                        self?.status = "Could not start: \(error.localizedDescription). Allow Screen Recording for VideoWallpaper in System Settings > Privacy & Security, then pick the source again."
-                    }
-                }
+                failure = "Could not start: \(error.localizedDescription). Allow Screen Recording for VideoWallpaper in System Settings > Privacy & Security, then pick the source again."
+            }
+            let message = failure ?? "Capturing \(name)"
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.generation == gen else { return }
+                self.status = message
             }
         }
     }

@@ -19,7 +19,7 @@ final class AudioAnalyzer: ObservableObject {
     private var timer: Timer?
 
     private init() {
-        setup = vDSP_create_fft_setup(11, FFTRadix(kFFTRadix2))!
+        setup = vDSP_create_fftsetup(11, FFTRadix(kFFTRadix2))!
         window = [Float](repeating: 0, count: 2048)
         vDSP_hann_window(&window, vDSP_Length(2048), Int32(vDSP_HANN_NORM))
     }
