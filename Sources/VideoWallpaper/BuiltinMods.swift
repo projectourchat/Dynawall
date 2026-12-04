@@ -18,7 +18,8 @@ extension ModLibrary {
 enum BuiltinMods {
     static let all: [String: [String: String]] = [
         "vw.neon-hud-clock": ["manifest.json": hudManifest, "index.html": hudHTML],
-        "vw.particle-field": ["manifest.json": particleManifest, "index.html": particleHTML]
+        "vw.particle-field": ["manifest.json": particleManifest, "index.html": particleHTML],
+        "vw.audio-visualizer": ["manifest.json": audioManifest, "index.html": audioHTML]
     ]
 
     static let hudManifest = #"""
@@ -110,6 +111,122 @@ enum BuiltinMods {
       }
     }
     frame();
+    </script>
+    """#
+
+    static let audioManifest = #"""
+    {
+      "id": "vw.audio-visualizer", "name": "Audio Visualizer (WebGL)", "author": "VideoWallpaper",
+      "version": "1.0", "description": "Full-screen WebGL visualizer driven by live audio. Choose the source in Settings > Audio.",
+      "width": 1920, "height": 1080, "fill": true,
+      "options": [
+        {"id": "colorA", "label": "Color A", "type": "color", "default": "#00E5FF"},
+        {"id": "colorB", "label": "Color B", "type": "color", "default": "#B14BFF"},
+        {"id": "sensitivity", "label": "Sensitivity", "type": "number", "default": 1, "min": 0.2, "max": 3},
+        {"id": "bars", "label": "Bars instead of radial", "type": "bool", "default": false},
+        {"id": "overlay", "label": "See video through dark areas", "type": "bool", "default": false},
+        {"id": "quality", "label": "Render quality", "type": "number", "default": 0.6, "min": 0.3, "max": 1}
+      ]
+    }
+    """#
+
+    static let audioHTML = #"""
+    <!doctype html><meta charset="utf-8">
+    <style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{position:absolute;inset:0;width:100%;height:100%}</style>
+    <canvas id="c"></canvas>
+    <script>
+    const c = document.getElementById('c');
+    const gl = c.getContext('webgl', {alpha: true, premultipliedAlpha: true, antialias: false});
+    const VS = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+    const FS = `
+    precision highp float;
+    uniform vec2 uRes;
+    uniform float uTime, uBass, uMid, uTre, uLev, uBars, uOverlay;
+    uniform vec3 uA, uB;
+    uniform sampler2D uBands;
+    float band(float x){ return texture2D(uBands, vec2(clamp(x,0.0,1.0), 0.5)).r; }
+    float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }
+    float noise(vec2 p){
+      vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+      return mix(mix(hash(i), hash(i+vec2(1.0,0.0)), f.x), mix(hash(i+vec2(0.0,1.0)), hash(i+vec2(1.0,1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*noise(p); p*=2.03; a*=0.5; } return v; }
+    void main(){
+      float m = min(uRes.x, uRes.y);
+      vec2 uv = (gl_FragCoord.xy - 0.5*uRes) / m;
+      float r = length(uv);
+      float n = fbm(uv*1.8 + vec2(uTime*0.04, -uTime*0.03) + uBass*0.5);
+      vec3 col = mix(uB*0.10, uA*0.45, n) * (0.35 + uLev*1.4 + uBass*0.6);
+      if (uBars < 0.5) {
+        float ang = abs(atan(uv.y, uv.x)) / 3.14159265;
+        float b = band(ang);
+        float base = 0.20 + uBass*0.05;
+        float edge = base + b*0.30;
+        float ring = smoothstep(0.008, 0.0, abs(r-base));
+        float spike = step(base, r) * step(r, edge) * (0.6 + 0.4*(r-base)/max(edge-base,0.001));
+        col += uA*ring*(0.7+uBass*1.8);
+        col += mix(uA, uB, b) * spike * (0.5 + b);
+        col += uB * 0.012 / max(abs(r-base), 0.01) * (0.3 + uTre);
+      } else {
+        vec2 s = gl_FragCoord.xy / uRes;
+        float nb = 56.0;
+        float idx = floor(s.x*nb);
+        float bx = fract(s.x*nb);
+        float v = band((idx+0.5)/nb);
+        float h = 0.03 + v*0.6;
+        float bar = step(s.y, h) * smoothstep(0.0,0.12,bx) * smoothstep(1.0,0.88,bx);
+        col += mix(uA, uB, s.y/max(h,0.02)) * bar * 0.95;
+        col += uA * 0.05 * smoothstep(h+0.06, h, s.y) * step(h, s.y) * v;
+      }
+      col = col / (1.0 + col*0.35);
+      float al = max(col.r, max(col.g, col.b));
+      gl_FragColor = mix(vec4(col, 1.0), vec4(col, al), uOverlay);
+    }`;
+    function sh(t, src){ const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); return s; }
+    const pr = gl.createProgram();
+    gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(pr); gl.useProgram(pr);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(pr, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    const U = n => gl.getUniformLocation(pr, n);
+    const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                          [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.uniform1i(U('uBands'), 0);
+    gl.clearColor(0, 0, 0, 0);
+
+    const rgb = h => { h = h || '#ffffff'; return [parseInt(h.slice(1,3),16)/255, parseInt(h.slice(3,5),16)/255, parseInt(h.slice(5,7),16)/255]; };
+    function resize() {
+      const q = (vw.options.quality || 0.6) * Math.min(devicePixelRatio || 1, 2);
+      c.width = Math.max(2, Math.floor(innerWidth * q)); c.height = Math.max(2, Math.floor(innerHeight * q));
+      gl.viewport(0, 0, c.width, c.height);
+    }
+    addEventListener('resize', resize); vw.onOptionChanged(resize); resize();
+
+    const cur = new Float32Array(64), data = new Uint8Array(64);
+    let bass = 0, mid = 0, tre = 0, lev = 0;
+    const ease = (v, t) => v + (t - v) * (t > v ? 0.5 : 0.12);
+    function frame(ms) {
+      requestAnimationFrame(frame);
+      if (vw.paused) return;
+      const o = vw.options, a = vw.audio, k = o.sensitivity || 1;
+      for (let i = 0; i < 64; i++) {
+        const t = a ? Math.min(1, a.bands[i] * k) : 0;
+        cur[i] = ease(cur[i], t); data[i] = Math.round(cur[i] * 255);
+      }
+      bass = ease(bass, a ? Math.min(1, a.bass * k) : 0); mid = ease(mid, a ? Math.min(1, a.mid * k) : 0);
+      tre = ease(tre, a ? Math.min(1, a.treble * k) : 0); lev = ease(lev, a ? Math.min(1, a.level * k) : 0);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 64, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, data);
+      gl.uniform2f(U('uRes'), c.width, c.height); gl.uniform1f(U('uTime'), ms / 1000);
+      gl.uniform1f(U('uBass'), bass); gl.uniform1f(U('uMid'), mid); gl.uniform1f(U('uTre'), tre); gl.uniform1f(U('uLev'), lev);
+      gl.uniform1f(U('uBars'), o.bars ? 1 : 0); gl.uniform1f(U('uOverlay'), o.overlay ? 1 : 0);
+      gl.uniform3fv(U('uA'), rgb(o.colorA)); gl.uniform3fv(U('uB'), rgb(o.colorB));
+      gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    requestAnimationFrame(frame);
     </script>
     """#
 }

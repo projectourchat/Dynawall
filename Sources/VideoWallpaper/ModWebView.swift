@@ -6,16 +6,36 @@ enum ModAPI {
     /// Injected into every mod before its own scripts run.
     static let js = #"""
     (function(){
-      const L = {opt: [], sys: []};
+      const L = {opt: [], sys: [], aud: []};
+      let lastMedia = 'null';
       window.vw = {
         options: {},
         system: {cpu: 0, memory: 0, battery: null, charging: false},
         paused: false,
+        audio: null,
+        _media: null, _mediaAt: 0,
         get time() { return new Date(); },
+        get media() {
+          const m = this._media;
+          if (!m) return null;
+          let p = m.position;
+          if (m.playing) p = Math.min(m.duration || p, p + (Date.now() - this._mediaAt) / 1000);
+          return {source: m.source, title: m.title, artist: m.artist, playing: m.playing, duration: m.duration, position: p};
+        },
         onOptionChanged(f) { L.opt.push(f); },
         onUpdate(f) { L.sys.push(f); },
+        onAudio(f) { L.aud.push(f); },
+        _audio(a) {
+          this.audio = a ? {bands: a.b, wave: a.w, level: a.l, bass: a.ba, mid: a.m, treble: a.t} : null;
+          L.aud.forEach(f => f(this.audio));
+        },
         _setOptions(o) { this.options = o; L.opt.forEach(f => f(o)); },
-        _update(s) { this.system = s.system; this.paused = s.paused; L.sys.forEach(f => f(this.system)); }
+        _update(s) {
+          this.system = s.system; this.paused = s.paused;
+          const k = JSON.stringify(s.media || null);
+          if (k !== lastMedia) { lastMedia = k; this._media = s.media || null; this._mediaAt = Date.now(); }
+          L.sys.forEach(f => f(this.system));
+        }
       };
     })();
     """#
@@ -83,12 +103,19 @@ struct ModWebView: NSViewRepresentable {
         func attach(_ w: WKWebView) {
             web = w
             let m = SystemMonitor.shared
-            Publishers.CombineLatest(m.$stats, m.$paused)
-                .sink { [weak self] stats, paused in
+            Publishers.CombineLatest3(m.$stats, m.$paused, NowPlayingMonitor.shared.$media)
+                .sink { [weak self] stats, paused, media in
                     guard let self = self, let web = self.web,
                           let data = try? JSONEncoder().encode(stats),
                           let s = String(data: data, encoding: .utf8) else { return }
-                    web.evaluateJavaScript("window.vw && vw._update({system:\(s),paused:\(paused)})")
+                    let mj = media.flatMap { try? JSONEncoder().encode($0) }
+                        .flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+                    web.evaluateJavaScript("window.vw && vw._update({system:\(s),paused:\(paused),media:\(mj)})")
+                }
+                .store(in: &bag)
+            AudioAnalyzer.shared.$json
+                .sink { [weak self] j in
+                    self?.web?.evaluateJavaScript("window.vw && vw._audio(\(j ?? "null"))")
                 }
                 .store(in: &bag)
         }
@@ -106,10 +133,11 @@ struct ModLayerView: View {
                 ForEach(store.mods.filter { $0.enabled && $0.layer == layer }) { inst in
                     if let mod = library.mod(inst.modID) {
                         ModWebView(mod: mod, instance: inst)
-                            .frame(width: CGFloat(inst.w), height: CGFloat(inst.h))
+                            .frame(width: inst.fill == true ? geo.size.width : CGFloat(inst.w),
+                                   height: inst.fill == true ? geo.size.height : CGFloat(inst.h))
                             .opacity(inst.opacity)
-                            .position(x: geo.size.width * CGFloat(inst.x),
-                                      y: geo.size.height * CGFloat(inst.y))
+                            .position(x: inst.fill == true ? geo.size.width / 2 : geo.size.width * CGFloat(inst.x),
+                                      y: inst.fill == true ? geo.size.height / 2 : geo.size.height * CGFloat(inst.y))
                     }
                 }
             }

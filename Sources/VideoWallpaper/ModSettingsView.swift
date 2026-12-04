@@ -7,6 +7,7 @@ struct SettingsView: View {
         TabView {
             LayersSettingsView(store: store).tabItem { Text("Layers & Widgets") }
             ModsSettingsView(store: store).tabItem { Text("Mods") }
+            AudioSettingsView(store: store).tabItem { Text("Audio") }
         }
         .frame(minWidth: 540, minHeight: 640)
     }
@@ -38,8 +39,9 @@ struct ModsSettingsView: View {
                                         .font(.caption).foregroundColor(.secondary)
                                 }
                                 Spacer()
-                                Button("Add behind") { add(mod, .middle) }
-                                Button("Add in front") { add(mod, .top) }
+                                Button("Background") { add(mod, .background) }
+                                Button("Behind") { add(mod, .middle) }
+                                Button("Front") { add(mod, .top) }
                                 Button("Delete") { library.delete(mod) }
                             }
                         }
@@ -95,6 +97,7 @@ struct ModsSettingsView: View {
         var inst = ModInstance(modID: mod.id, layer: layer)
         if let w = mod.manifest.width { inst.w = w }
         if let h = mod.manifest.height { inst.h = h }
+        inst.fill = mod.manifest.fill
         store.mods.append(inst)
     }
 }
@@ -114,10 +117,13 @@ struct ModInstanceEditor: View {
             Picker("Layer", selection: $inst.layer) {
                 ForEach(ModLayer.allCases) { Text($0.title).tag($0) }
             }.pickerStyle(SegmentedPickerStyle())
-            row("X", $inst.x, 0...1)
-            row("Y", $inst.y, 0...1)
-            row("Width", $inst.w, 60...2000)
-            row("Height", $inst.h, 60...1400)
+            Toggle("Fill screen", isOn: Binding(get: { inst.fill ?? false }, set: { inst.fill = $0 }))
+            if inst.fill != true {
+                row("X", $inst.x, 0...1)
+                row("Y", $inst.y, 0...1)
+                row("Width", $inst.w, 60...2000)
+                row("Height", $inst.h, 60...1400)
+            }
             row("Opacity", $inst.opacity, 0.1...1)
             if let opts = mod?.manifest.options, !opts.isEmpty {
                 Text("Options").font(.subheadline).padding(.top, 4)

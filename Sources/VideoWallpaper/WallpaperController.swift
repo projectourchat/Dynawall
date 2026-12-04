@@ -49,11 +49,13 @@ final class WallpaperWindow: NSWindow {
     let back = LoopingVideoView()
     let front = LoopingVideoView()
     let widgets: NSHostingView<WidgetLayerView>
+    let modsBG: NSHostingView<ModLayerView>
     let modsMid: NSHostingView<ModLayerView>
     let modsTop: NSHostingView<ModLayerView>
 
     init(screen: NSScreen, store: SettingsStore) {
         widgets = NSHostingView(rootView: WidgetLayerView(store: store))
+        modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background))
         modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle))
         modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top))
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -66,8 +68,8 @@ final class WallpaperWindow: NSWindow {
         isReleasedWhenClosed = false
 
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        // Order matters: back -> widgets -> mods (behind subject) -> front -> mods (in front)
-        for v in [back, widgets, modsMid, front, modsTop] as [NSView] {
+        // Order matters: back -> background mods -> widgets -> mods (behind subject) -> front -> mods (in front)
+        for v in [back, modsBG, widgets, modsMid, front, modsTop] as [NSView] {
             v.frame = container.bounds
             v.autoresizingMask = [.width, .height]
             container.addSubview(v)
@@ -78,6 +80,9 @@ final class WallpaperWindow: NSWindow {
         back.load(store.backVideoURL)
         front.load(store.frontVideoURL)
     }
+
+    /// Borderless windows are normally pushed below the menu bar; keep the full screen frame instead.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 final class WallpaperController {

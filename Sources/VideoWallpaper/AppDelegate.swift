@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         ModLibrary.shared.installBuiltins()
         controller = WallpaperController(store: .shared)
+        AudioController.shared.start(store: .shared)
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(systemSymbolName: "film", accessibilityDescription: "Video Wallpaper")

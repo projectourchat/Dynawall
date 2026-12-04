@@ -48,6 +48,7 @@ struct ModManifest: Codable {
     var width: Double?
     var height: Double?
     var permissions: [String]?
+    var fill: Bool?
     var options: [ModOption]?
 }
 
@@ -59,9 +60,15 @@ struct InstalledMod: Identifiable {
 }
 
 enum ModLayer: String, Codable, CaseIterable, Identifiable {
-    case middle, top
+    case background, middle, top
     var id: String { rawValue }
-    var title: String { self == .middle ? "Behind subject" : "In front of subject" }
+    var title: String {
+        switch self {
+        case .background: return "Background"
+        case .middle: return "Behind subject"
+        case .top: return "In front"
+        }
+    }
 }
 
 struct ModInstance: Codable, Identifiable, Equatable {
@@ -75,6 +82,7 @@ struct ModInstance: Codable, Identifiable, Equatable {
     var h: Double = 320
     var opacity: Double = 1
     var options: [String: Scalar] = [:]
+    var fill: Bool? = nil
 }
 
 enum ModError: LocalizedError {

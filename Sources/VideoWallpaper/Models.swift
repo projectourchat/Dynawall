@@ -31,32 +31,40 @@ final class SettingsStore: ObservableObject {
     @Published var frontVideoURL: URL? { didSet { save() } }
     @Published var widgets: [WidgetItem] { didSet { save() } }
     @Published var mods: [ModInstance] { didSet { save() } }
+    @Published var audioMode: String { didSet { save() } }
+    @Published var audioApp: String { didSet { save() } }
 
     private struct Persisted: Codable {
         var back: String?
         var front: String?
         var widgets: [WidgetItem]
         var mods: [ModInstance]?
+        var audioMode: String?
+        var audioApp: String?
     }
     private let key = "settings.v1"
 
     private init() {
-        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = []
+        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = ""
         if let d = UserDefaults.standard.data(forKey: key),
            let p = try? JSONDecoder().decode(Persisted.self, from: d) {
             b = p.back.map { URL(fileURLWithPath: $0) }
             f = p.front.map { URL(fileURLWithPath: $0) }
             w = p.widgets
             m = p.mods ?? []
+            am = p.audioMode ?? "off"
+            aa = p.audioApp ?? ""
         }
         backVideoURL = b
         frontVideoURL = f
         widgets = w
         mods = m
+        audioMode = am
+        audioApp = aa
     }
 
     private func save() {
-        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods)
+        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }
 }

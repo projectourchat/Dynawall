@@ -7,6 +7,8 @@ struct SystemStats: Codable, Equatable {
     var memory: Double = 0
     var battery: Double? = nil
     var charging: Bool = false
+    var trashItems: Int? = nil
+    var trashBytes: Int64? = nil
 }
 
 final class SystemMonitor: ObservableObject {
@@ -14,10 +16,35 @@ final class SystemMonitor: ObservableObject {
     @Published var stats = SystemStats()
     @Published var paused = false
     private var prev: (busy: UInt64, total: UInt64)?
+    private var trashItems: Int?
+    private var trashBytes: Int64?
 
     private init() {
+        refreshTrash()
         tick()
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshTrash() }
+    }
+
+    /// Counts items in ~/.Trash. Needs Full Disk Access; without it the values stay nil.
+    private func refreshTrash() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            let url = URL(fileURLWithPath: NSHomeDirectory() + "/.Trash")
+            var items: Int? = nil
+            var bytes: Int64? = nil
+            if let kids = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+                items = kids.count
+                var total: Int64 = 0
+                if let en = fm.enumerator(at: url, includingPropertiesForKeys: [.fileAllocatedSizeKey], options: [.skipsHiddenFiles]) {
+                    for case let u as URL in en {
+                        total += Int64((try? u.resourceValues(forKeys: [.fileAllocatedSizeKey]))?.fileAllocatedSize ?? 0)
+                    }
+                }
+                bytes = total
+            }
+            DispatchQueue.main.async { self?.trashItems = items; self?.trashBytes = bytes }
+        }
     }
 
     private func tick() {
@@ -25,6 +52,8 @@ final class SystemMonitor: ObservableObject {
         s.cpu = cpu()
         s.memory = memory()
         if let b = battery() { s.battery = b.0; s.charging = b.1 }
+        s.trashItems = trashItems
+        s.trashBytes = trashBytes
         stats = s
     }
 
