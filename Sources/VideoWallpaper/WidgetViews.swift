@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// The middle layer: everything here sits BEHIND the foreground video
 /// and IN FRONT of the background video.
@@ -19,6 +20,26 @@ struct WidgetLayerView: View {
     }
 }
 
+/// Text that refreshes itself on a timer (works on macOS 11; TimelineView needs macOS 12).
+struct TickingText: View {
+    let font: Font
+    let format: (Date) -> String
+    private let timer: Publishers.Autoconnect<Timer.TimerPublisher>
+    @State private var now = Date()
+
+    init(interval: TimeInterval, font: Font, format: @escaping (Date) -> String) {
+        self.font = font
+        self.format = format
+        self.timer = Timer.publish(every: interval, on: .main, in: .common).autoconnect()
+    }
+
+    var body: some View {
+        Text(format(now))
+            .font(font)
+            .onReceive(timer) { now = $0 }
+    }
+}
+
 struct WidgetView: View {
     let item: WidgetItem
 
@@ -33,14 +54,14 @@ struct WidgetView: View {
         Group {
             switch item.kind {
             case .clock:
-                TimelineView(.periodic(from: Date(), by: 1)) { ctx in
-                    Text(Self.time.string(from: ctx.date))
-                        .font(.system(size: CGFloat(item.size), weight: .thin, design: .rounded))
+                TickingText(interval: 1,
+                            font: .system(size: CGFloat(item.size), weight: .thin, design: .rounded)) {
+                    Self.time.string(from: $0)
                 }
             case .date:
-                TimelineView(.periodic(from: Date(), by: 30)) { ctx in
-                    Text(Self.day.string(from: ctx.date))
-                        .font(.system(size: CGFloat(item.size) * 0.35, weight: .medium))
+                TickingText(interval: 30,
+                            font: .system(size: CGFloat(item.size) * 0.35, weight: .medium)) {
+                    Self.day.string(from: $0)
                 }
             case .text:
                 Text(item.text)
@@ -49,6 +70,6 @@ struct WidgetView: View {
         }
         .foregroundColor(Color(hex: item.colorHex))
         .opacity(item.opacity)
-        .shadow(color: .black.opacity(0.25), radius: 6)
+        .shadow(color: Color.black.opacity(0.25), radius: 6)
     }
 }
