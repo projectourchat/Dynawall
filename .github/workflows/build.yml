@@ -11,5 +11,5 @@ jobs:
         run: bash scripts/build_app.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: VideoWallpaper
-          path: build/VideoWallpaper.zip
+          name: Dynawall
+          path: build/Dynawall.zip
