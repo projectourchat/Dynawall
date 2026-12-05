@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
+        menu.addItem(NSMenuItem(title: "Mask Studio…", action: #selector(openMaskStudio), keyEquivalent: "m"))
         pauseItem.target = self
         menu.addItem(pauseItem)
         menu.addItem(.separator())
@@ -40,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func openMaskStudio() {
+        MaskStudioController.shared.show()
     }
 
     @objc func togglePause() {

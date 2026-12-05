@@ -23,6 +23,7 @@ struct ForegroundKeyControls: View {
                     Slider(value: $store.keyAmount, in: 0...1)
                 }
             }
+            Button("Create a cutout in Mask Studio…") { MaskStudioController.shared.show() }
             Text("Real transparency needs HEVC with alpha or ProRes 4444 (.mov). A normal MP4 (H.264) has no alpha. For those, pick Remove black / green / blue to key out the background colour.")
                 .font(.caption).foregroundColor(.secondary)
         }
