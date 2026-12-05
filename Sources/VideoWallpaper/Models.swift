@@ -33,6 +33,8 @@ final class SettingsStore: ObservableObject {
     @Published var mods: [ModInstance] { didSet { save() } }
     @Published var audioMode: String { didSet { save() } }
     @Published var audioApp: String { didSet { save() } }
+    @Published var frontKey: String { didSet { save() } }
+    @Published var keyAmount: Double { didSet { save() } }
 
     private struct Persisted: Codable {
         var back: String?
@@ -41,11 +43,13 @@ final class SettingsStore: ObservableObject {
         var mods: [ModInstance]?
         var audioMode: String?
         var audioApp: String?
+        var frontKey: String?
+        var keyAmount: Double?
     }
     private let key = "settings.v1"
 
     private init() {
-        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = ""
+        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", fk = "none", ka = 0.5
         if let d = UserDefaults.standard.data(forKey: key),
            let p = try? JSONDecoder().decode(Persisted.self, from: d) {
             b = p.back.map { URL(fileURLWithPath: $0) }
@@ -54,6 +58,8 @@ final class SettingsStore: ObservableObject {
             m = p.mods ?? []
             am = p.audioMode ?? "off"
             aa = p.audioApp ?? ""
+            fk = p.frontKey ?? "none"
+            ka = p.keyAmount ?? 0.5
         }
         backVideoURL = b
         frontVideoURL = f
@@ -61,10 +67,12 @@ final class SettingsStore: ObservableObject {
         mods = m
         audioMode = am
         audioApp = aa
+        frontKey = fk
+        keyAmount = ka
     }
 
     private func save() {
-        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp)
+        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: frontKey, keyAmount: keyAmount)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }
 }

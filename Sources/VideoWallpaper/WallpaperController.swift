@@ -11,6 +11,7 @@ final class LoopingVideoView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        layer?.isOpaque = false
         layer?.backgroundColor = NSColor.clear.cgColor
         playerLayer.videoGravity = .resizeAspectFill
         playerLayer.isOpaque = false
@@ -19,12 +20,15 @@ final class LoopingVideoView: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override var isOpaque: Bool { false }
+
     override func layout() {
         super.layout()
         playerLayer.frame = bounds
     }
 
-    func load(_ url: URL?) {
+    /// key: "none" uses the file's own alpha; "black" / "green" / "blue" key that colour out.
+    func load(_ url: URL?, key: String = "none", amount: Double = 0.5) {
         player?.pause()
         looper = nil
         player = nil
@@ -32,14 +36,15 @@ final class LoopingVideoView: NSView {
         guard let url = url else { return }
         let p = AVQueuePlayer()
         p.isMuted = true
-        looper = AVPlayerLooper(player: p, templateItem: AVPlayerItem(url: url))
+        let item = VideoKey.makeItem(url: url, key: key, amount: amount)
+        looper = AVPlayerLooper(player: p, templateItem: item)
         player = p
         playerLayer.player = p
         p.play()
     }
 
     func setPaused(_ paused: Bool) {
-        paused ? player?.pause() : player?.play()
+        if paused { player?.pause() } else { player?.play() }
     }
 }
 
@@ -78,7 +83,7 @@ final class WallpaperWindow: NSWindow {
         setFrame(screen.frame, display: true)
 
         back.load(store.backVideoURL)
-        front.load(store.frontVideoURL)
+        front.load(store.frontVideoURL, key: store.frontKey, amount: store.keyAmount)
     }
 
     /// Borderless windows are normally pushed below the menu bar; keep the full screen frame instead.
@@ -98,9 +103,12 @@ final class WallpaperController {
         store.$backVideoURL.dropFirst().sink { [weak self] u in
             self?.windows.forEach { $0.back.load(u) }
         }.store(in: &bag)
-        store.$frontVideoURL.dropFirst().sink { [weak self] u in
-            self?.windows.forEach { $0.front.load(u) }
-        }.store(in: &bag)
+        Publishers.CombineLatest3(store.$frontVideoURL, store.$frontKey, store.$keyAmount)
+            .dropFirst()
+            .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
+            .sink { [weak self] u, k, a in
+                self?.windows.forEach { $0.front.load(u, key: k, amount: a) }
+            }.store(in: &bag)
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,

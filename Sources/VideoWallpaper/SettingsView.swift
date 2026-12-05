@@ -11,8 +11,7 @@ struct LayersSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         VideoPicker(title: "Background (bottom)", url: $store.backVideoURL)
                         VideoPicker(title: "Foreground (top, needs transparency)", url: $store.frontVideoURL)
-                        Text("Foreground must contain alpha, e.g. HEVC-with-alpha or ProRes 4444 (.mov). A normal MP4 has no alpha and will hide everything behind it.")
-                            .font(.caption).foregroundColor(.secondary)
+                        ForegroundKeyControls(store: store)
                     }.padding(6)
                 }
 
