@@ -7,7 +7,7 @@ enum ModAPI {
     /// Injected into every mod before its own scripts run.
     static let js = #"""
     (function(){
-      const L = {opt: [], sys: [], aud: [], med: []};
+      const L = {opt: [], sys: [], aud: [], med: [], rot: []};
       let lastMedia = 'null', lastShape = 'null';
       const fireMedia = () => L.med.forEach(f => { try { f(window.vw.media); } catch (e) { console.error(e); } });
       const ok = () => window.vw.permissions.indexOf('media.control') >= 0;
@@ -56,6 +56,29 @@ enum ModAPI {
           L.aud.forEach(f => f(this.audio));
         },
         glass: null, fonts: [],
+        // Rotation (degrees) chosen in Settings or the manifest, and the box the page lives in.
+        // The web view is bigger than `stage` by `margin` px on every side, so rotated content is not cut off.
+        rotation: {x: 0, y: 0, z: 0, perspective: 1000, mode: 'app'},
+        stage: {width: 0, height: 0, margin: 0},
+        onRotation(f) { L.rot.push(f); },
+        _setRotation(r, st) {
+          this.rotation = r; this.stage = st;
+          const root = document.documentElement; if (!root) return;
+          const s = root.style;
+          setVar(s, 'rot-x', r.x + 'deg'); setVar(s, 'rot-y', r.y + 'deg'); setVar(s, 'rot-z', r.z + 'deg');
+          setVar(s, 'perspective', r.perspective + 'px');
+          setVar(s, 'stage-margin', st.margin + 'px'); setVar(s, 'stage-w', st.width + 'px'); setVar(s, 'stage-h', st.height + 'px');
+          const ID = 'dy-stage-style';
+          let el = document.getElementById(ID);
+          const rotated = r.mode !== 'mod' && (r.x || r.y || r.z);
+          if (st.margin > 0 || rotated) {
+            if (!el) { el = document.createElement('style'); el.id = ID; root.appendChild(el); }
+            el.textContent = 'html{position:absolute !important;left:' + st.margin + 'px;top:' + st.margin + 'px;width:' + st.width +
+              'px;height:' + st.height + 'px;margin:0 !important;overflow:hidden !important;' +
+              (rotated ? 'transform-origin:50% 50%;transform:perspective(' + r.perspective + 'px) rotateX(' + r.x + 'deg) rotateY(' + r.y + 'deg) rotateZ(' + r.z + 'deg);' : '') + '}';
+          } else if (el) { el.remove(); }
+          L.rot.forEach(f => { try { f(r); } catch (e) { console.error(e); } });
+        },
         _setGlass(g) {
           this.glass = g;
           const r = document.documentElement; if (!r) return;
@@ -158,6 +181,20 @@ struct ModWebView: NSViewRepresentable {
     let instance: ModInstance
     var origin: CGPoint = .zero          // top-left of the mod on the screen
     var screenSize: CGSize = .zero
+    var rotation = ModRotation()
+    var margin: CGFloat = 0              // extra room around the mod's box, so rotated content isn't clipped
+    var stageSize: CGSize = .zero        // the mod's own box (what the page lays itself out in)
+
+    private func rotationDict() -> [String: Any] {
+        ["x": rotation.x, "y": rotation.y, "z": rotation.z, "perspective": rotation.perspective, "mode": rotation.mode] as [String: Any]
+    }
+    private func stageDict() -> [String: Any] {
+        ["width": Double(stageSize.width), "height": Double(stageSize.height), "margin": Double(margin)] as [String: Any]
+    }
+    /// Used only to notice when something changed.
+    private func rotationJSON() -> String { ModAPI.json(rotationDict()) + ModAPI.json(stageDict()) }
+    /// "rotation, stage" arguments for vw._setRotation(r, s)
+    private func rotationArgs() -> String { ModAPI.json(rotationDict()) + ", " + ModAPI.json(stageDict()) }
 
     private func optionsJSON() -> String {
         var d: [String: Any] = [:]
@@ -189,7 +226,7 @@ struct ModWebView: NSViewRepresentable {
         let ucc = WKUserContentController()
         let first = optionsJSON()
         let fcss = fontCSS(), gj = glassJSON()
-        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first); vw.permissions = \(ModAPI.json(mod.manifest.permissions ?? [])); vw.glass = \(gj); vw.fonts = \(familiesJSON()); vw._fontCSS(\(ModAPI.json([fcss]))[0]);",
+        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first); vw.permissions = \(ModAPI.json(mod.manifest.permissions ?? [])); vw.glass = \(gj); vw.fonts = \(familiesJSON()); vw._fontCSS(\(ModAPI.json([fcss]))[0]); vw._setRotation(\(rotationArgs())); document.addEventListener('DOMContentLoaded', () => vw._setRotation(vw.rotation, vw.stage));",
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let conf = WKWebViewConfiguration()
         conf.userContentController = ucc
@@ -201,6 +238,7 @@ struct ModWebView: NSViewRepresentable {
         context.coordinator.lastOptions = first
         context.coordinator.lastGlass = gj
         context.coordinator.lastFonts = fcss
+        context.coordinator.lastRotation = rotationJSON()
 
         let url = mod.entryURL, dir = mod.dir
         if mod.manifest.permissions?.contains("network") == true {
@@ -229,6 +267,11 @@ struct ModWebView: NSViewRepresentable {
             context.coordinator.lastGlass = g
             web.evaluateJavaScript("window.vw && vw._setGlass(\(g))")
         }
+        let rj = rotationJSON()
+        if rj != context.coordinator.lastRotation {
+            context.coordinator.lastRotation = rj
+            web.evaluateJavaScript("window.vw && vw._setRotation(\(rotationArgs()))")
+        }
         let fc = fontCSS()
         if fc != context.coordinator.lastFonts {
             context.coordinator.lastFonts = fc
@@ -244,6 +287,7 @@ struct ModWebView: NSViewRepresentable {
         var lastOptions = ""
         var lastGlass = ""
         var lastFonts = ""
+        var lastRotation = ""
         var glass: GlassConfig?
         var origin = CGPoint.zero
         var screen = CGSize.zero
@@ -252,7 +296,7 @@ struct ModWebView: NSViewRepresentable {
 
         deinit { feedTimer?.invalidate() }
 
-        /// Twice a second, sends the mod a blurred picture of the wallpaper behind it so glass text can show it.
+        /// Every glassFeedSeconds (Settings > Performance), sends the mod a blurred picture of the wallpaper behind it so glass text can show it.
         private func feed() {
             guard let g = glass, !feeding, screen.width > 0, !SystemMonitor.shared.paused,
                   let web = web, let win = web.window as? WallpaperWindow, let url = win.back.currentURL else { return }
@@ -290,7 +334,9 @@ struct ModWebView: NSViewRepresentable {
 
         func attach(_ w: WKWebView) {
             web = w
-            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.feed() }
+            let secs = max(0.5, SettingsStore.shared.perf.glassFeedSeconds)
+            let t = Timer(timeInterval: secs, repeats: true) { [weak self] _ in self?.feed() }
+            t.tolerance = secs * 0.25
             RunLoop.main.add(t, forMode: .common)
             feedTimer = t
             let m = SystemMonitor.shared
@@ -328,29 +374,39 @@ struct ModLayerView: View {
             ZStack {
                 ForEach(store.mods.filter { $0.enabled && $0.layer == layer }) { inst in
                     if let mod = library.mod(inst.modID) {
-                        let g = inst.fill == true ? nil : inst.glass.flatMap { $0.isOn ? $0 : nil }
-                        let panel = g.flatMap { $0.panel ? $0 : nil }
-                        let w = inst.fill == true ? geo.size.width : CGFloat(inst.w)
-                        let h = inst.fill == true ? geo.size.height : CGFloat(inst.h)
-                        let cx = inst.fill == true ? geo.size.width / 2 : geo.size.width * CGFloat(inst.x)
-                        let cy = inst.fill == true ? geo.size.height / 2 : geo.size.height * CGFloat(inst.y)
-                        ZStack {
-                            if let p = panel { GlassBackground(cfg: p) }
-                            ModWebView(mod: mod, instance: inst,
-                                       origin: CGPoint(x: cx - w / 2 + CGFloat(panel?.padding ?? 0), y: cy - h / 2 + CGFloat(panel?.padding ?? 0)),
-                                       screenSize: geo.size)
-                                .padding(panel.map { CGFloat($0.padding) } ?? 0)
-                                .clipShape(RoundedRectangle(cornerRadius: panel.map { CGFloat($0.corner) } ?? 0, style: .continuous))
-                        }
-                            .frame(width: inst.fill == true ? geo.size.width : CGFloat(inst.w),
-                                   height: inst.fill == true ? geo.size.height : CGFloat(inst.h))
-                            .opacity(inst.opacity)
-                            .position(x: inst.fill == true ? geo.size.width / 2 : geo.size.width * CGFloat(inst.x),
-                                      y: inst.fill == true ? geo.size.height / 2 : geo.size.height * CGFloat(inst.y))
+                        item(inst, mod, geo.size)
                     }
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+    }
+
+    @ViewBuilder private func item(_ inst: ModInstance, _ mod: InstalledMod, _ size: CGSize) -> some View {
+        let fill = inst.fill == true
+        let g = fill ? nil : inst.glass.flatMap { $0.isOn ? $0 : nil }
+        let panel = g.flatMap { $0.panel ? $0 : nil }
+        let w = fill ? size.width : CGFloat(inst.w)
+        let h = fill ? size.height : CGFloat(inst.h)
+        let cx = fill ? size.width / 2 : size.width * CGFloat(inst.x)
+        let cy = fill ? size.height / 2 : size.height * CGFloat(inst.y)
+        let pad = CGFloat(panel?.padding ?? 0)
+        let bw = max(1, w - 2 * pad), bh = max(1, h - 2 * pad)          // the page's own box
+        let rot = inst.rot ?? mod.manifest.rotation ?? ModRotation()
+        // The web view is the "invisible box" that clips. It is made bigger than the page by `m` on every side
+        // (same centre), so a rotated page, or a mod that rotates itself, has room to draw.
+        let m = fill ? CGFloat(0) : CGFloat(rot.margin(w: Double(bw), h: Double(bh)))
+        ZStack {
+            if let p = panel { GlassBackground(cfg: p).frame(width: w, height: h) }
+            ModWebView(mod: mod, instance: inst,
+                       origin: CGPoint(x: cx - bw / 2 - m, y: cy - bh / 2 - m),
+                       screenSize: size,
+                       rotation: rot, margin: m, stageSize: CGSize(width: bw, height: bh))
+                .frame(width: bw + 2 * m, height: bh + 2 * m)
+                .clipShape(RoundedRectangle(cornerRadius: m > 0 ? 0 : CGFloat(panel?.corner ?? 0), style: .continuous))
+        }
+        .frame(width: w, height: h)
+        .opacity(inst.opacity)
+        .position(x: cx, y: cy)
     }
 }

@@ -8,6 +8,7 @@ struct SettingsView: View {
         VStack(spacing: 0) {
         TabView {
             LayersSettingsView(store: store).tabItem { Text("Layers & Widgets") }
+            PerformanceSettingsView(store: store).tabItem { Text("Performance") }
             ModsSettingsView(store: store).tabItem { Text("Mods") }
             FontsSettingsView().tabItem { Text("Fonts") }
             AudioSettingsView(store: store).tabItem { Text("Audio") }
@@ -152,6 +153,21 @@ struct ModInstanceEditor: View {
                 row("Height", $inst.h, 60...1400)
             }
             row("Opacity", $inst.opacity, 0.1...1)
+            DisclosureGroup("Rotation") {
+                VStack(alignment: .leading, spacing: 6) {
+                    row("X tilt", rotBinding(\.x), -180...180)
+                    row("Y turn", rotBinding(\.y), -180...180)
+                    row("Z spin", rotBinding(\.z), -180...180)
+                    row("Depth", rotBinding(\.perspective), 200...3000)
+                    row("Extra room", rotBinding(\.room), 0...600)
+                    HStack {
+                        Text("The mod's box grows by itself so rotated content is never cut off. \"Extra room\" adds more.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Reset") { inst.rot = nil }.disabled(inst.rot == nil)
+                    }
+                }.padding(.top, 4)
+            }
             if let m = mod {
                 let missing = (m.manifest.fonts ?? []).filter { !fontLib.isAvailable($0) }
                 if !missing.isEmpty {
@@ -173,6 +189,16 @@ struct ModInstanceEditor: View {
 
     private func row(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>) -> some View {
         HStack { Text(label).frame(width: 60, alignment: .leading); Slider(value: v, in: r) }
+    }
+
+    /// Edits this instance's rotation, starting from the manifest's default the first time it is touched.
+    private func rotBinding(_ kp: WritableKeyPath<ModRotation, Double>) -> Binding<Double> {
+        Binding(get: { (inst.rot ?? mod?.manifest.rotation ?? ModRotation())[keyPath: kp] },
+                set: { v in
+                    var r = inst.rot ?? mod?.manifest.rotation ?? ModRotation()
+                    r[keyPath: kp] = v
+                    inst.rot = r
+                })
     }
 }
 

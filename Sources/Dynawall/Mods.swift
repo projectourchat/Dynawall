@@ -39,6 +39,42 @@ struct ModOption: Codable, Identifiable {
     enum CodingKeys: String, CodingKey { case id, label, type, def = "default", min, max }
 }
 
+/// 3D rotation of a mod, in degrees. Dynawall grows the mod's invisible box (the web view) by a margin that is big
+/// enough for the rotated page, so nothing is cut off. Every key is optional in a manifest.
+struct ModRotation: Codable, Equatable {
+    var x: Double = 0               // tilt around the horizontal axis (top edge away from you when positive)
+    var y: Double = 0               // turn around the vertical axis
+    var z: Double = 0               // spin in the plane of the screen (clockwise when positive)
+    var perspective: Double = 1000  // px; smaller = stronger 3D
+    var room: Double = 0            // extra px on every side, on top of the automatic margin (0 = automatic only)
+    var mode: String = "app"        // "app": Dynawall rotates the page. "mod": the mod rotates itself (it reads dy.rotation); Dynawall only gives it room.
+
+    init() {}
+    enum CodingKeys: String, CodingKey { case x, y, z, perspective, room, mode }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        x = try c.decodeIfPresent(Double.self, forKey: .x) ?? 0
+        y = try c.decodeIfPresent(Double.self, forKey: .y) ?? 0
+        z = try c.decodeIfPresent(Double.self, forKey: .z) ?? 0
+        perspective = min(5000, max(100, try c.decodeIfPresent(Double.self, forKey: .perspective) ?? 1000))
+        room = max(0, try c.decodeIfPresent(Double.self, forKey: .room) ?? 0)
+        mode = (try c.decodeIfPresent(String.self, forKey: .mode)) == "mod" ? "mod" : "app"
+    }
+
+    var isActive: Bool { x != 0 || y != 0 || z != 0 }
+
+    /// Extra space on every side of a w x h mod. A rectangle turned about its centre always fits in a circle of its
+    /// diagonal; tilting in 3D with perspective can make the near edge bigger, so it gets a further 35 %.
+    func margin(w: Double, h: Double) -> Double {
+        var auto = 0.0
+        if isActive {
+            let k = (x != 0 || y != 0) ? 1.35 : 1.0
+            auto = max(0, (hypot(w, h) * k - min(w, h)) / 2)
+        }
+        return min(1500, max(room, auto))
+    }
+}
+
 struct ModManifest: Codable {
     var id: String
     var name: String
@@ -53,6 +89,7 @@ struct ModManifest: Codable {
     var options: [ModOption]?
     var fonts: [String]?          // font families the mod wants (the app offers to import missing ones)
     var glass: GlassConfig?       // optional default glass look, an object or just a style name
+    var rotation: ModRotation?    // optional default rotation / room for rotation
 }
 
 struct InstalledMod: Identifiable {
@@ -87,6 +124,7 @@ struct ModInstance: Codable, Identifiable, Equatable {
     var options: [String: Scalar] = [:]
     var fill: Bool? = nil
     var glass: GlassConfig? = nil
+    var rot: ModRotation? = nil     // nil = use the manifest's default
 }
 
 enum ModError: LocalizedError {

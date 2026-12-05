@@ -23,8 +23,16 @@ final class SystemMonitor: ObservableObject {
     private init() {
         refreshTrash()
         tick()
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshTrash() }
+        let t1 = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self, !self.paused else { return }      // nothing is shown while paused
+            self.tick()
+        }
+        t1.tolerance = 0.3
+        let t2 = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self = self, !self.paused else { return }
+            self.refreshTrash()
+        }
+        t2.tolerance = 10
     }
 
     /// Counts items in ~/.Trash. Needs Full Disk Access; without it the values stay nil.

@@ -53,13 +53,14 @@ struct WidgetView: View {
         let f = DateFormatter(); f.dateFormat = "EEEE, d MMMM"; return f
     }()
 
-    private var string: String {
+    private func text(at d: Date) -> String {
         switch item.kind {
-        case .clock: return Self.time.string(from: now)
-        case .date: return Self.day.string(from: now)
+        case .clock: return Self.time.string(from: d)
+        case .date: return Self.day.string(from: d)
         case .text: return item.text
         }
     }
+    private var string: String { text(at: now) }
 
     private var font: Font {
         switch item.kind {
@@ -87,6 +88,6 @@ struct WidgetView: View {
         .background(Group {
             if let p = panel { GlassBackground(cfg: p) }
         })
-        .onReceive(timer) { now = $0 }
+        .onReceive(timer) { d in if text(at: d) != string { now = d } }   // redraw only when the text changes
     }
 }

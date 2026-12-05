@@ -38,6 +38,7 @@ final class SettingsStore: ObservableObject {
     @Published var audioApp: String { didSet { save() } }
     @Published var frontKey: String { didSet { save() } }
     @Published var keyAmount: Double { didSet { save() } }
+    @Published var perf: PerfSettings { didSet { save() } }
 
     private struct Persisted: Codable {
         var back: String?
@@ -48,11 +49,12 @@ final class SettingsStore: ObservableObject {
         var audioApp: String?
         var frontKey: String?
         var keyAmount: Double?
+        var perf: PerfSettings?
     }
     private let key = "settings.v1"
 
     private init() {
-        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", fk = "none", ka = 0.5
+        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", fk = "none", ka = 0.5, pf = PerfSettings()
         if let d = UserDefaults.standard.data(forKey: key),
            let p = try? JSONDecoder().decode(Persisted.self, from: d) {
             b = p.back.map { URL(fileURLWithPath: $0) }
@@ -63,6 +65,7 @@ final class SettingsStore: ObservableObject {
             aa = p.audioApp ?? ""
             fk = p.frontKey ?? "none"
             ka = p.keyAmount ?? 0.5
+            pf = p.perf ?? PerfSettings()
         }
         backVideoURL = b
         frontVideoURL = f
@@ -72,10 +75,11 @@ final class SettingsStore: ObservableObject {
         audioApp = aa
         frontKey = fk
         keyAmount = ka
+        perf = pf
     }
 
     private func save() {
-        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: frontKey, keyAmount: keyAmount)
+        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: frontKey, keyAmount: keyAmount, perf: perf)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }
 }

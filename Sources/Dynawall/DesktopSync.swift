@@ -57,20 +57,32 @@ final class DesktopSync {
     private var busy = false
     private var flip = false
     private var lastColor: [String: [CGFloat]] = [:]
-    private var generators: [URL: AVAssetImageGenerator] = [:]
+    private var generators: [String: AVAssetImageGenerator] = [:]
     private let queue = DispatchQueue(label: "desktopsync", qos: .utility)
 
-    /// Every second, grabs the frame the wallpaper is showing right now and, when the top of the picture
-    /// (the part the menu bar is tinted from) has changed colour, sets it as the system wallpaper.
+    /// Every few seconds (Settings > Performance), looks at the top strip of the frame the wallpaper is showing and,
+    /// only when its colour has really changed, sets a full-size frame as the system wallpaper (that is what tints the
+    /// menu bar). The look-up uses a tiny thumbnail, so an unchanged colour costs almost nothing.
     func startLive(_ windows: @escaping () -> [WallpaperWindow]) {
         provider = windows
+        reschedule()
+    }
+
+    /// Re-reads the interval from the settings (0 = off).
+    func reschedule() {
         timer?.invalidate()
-        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
+        timer = nil
+        let secs = SettingsStore.shared.perf.tintSyncSeconds
+        guard secs > 0 else { return }
+        let t = Timer(timeInterval: secs, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = secs * 0.3                     // lets macOS batch our wake-ups with others
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
     func stop() { timer?.invalidate(); timer = nil }
+
+    private var lastSet: [String: Date] = [:]
 
     private func tick() {
         guard !paused, !busy, let wins = provider?() else { return }
@@ -88,13 +100,20 @@ final class DesktopSync {
             guard let self = self else { return }
             var out: [(NSScreen, URL)] = []
             for (screen, id, url, secs) in jobs {
-                guard let cg = self.grab(url, at: secs), let c = self.topColor(cg) else { continue }
-                if let last = self.lastColor[id], abs(last[0] - c[0]) + abs(last[1] - c[1]) + abs(last[2] - c[2]) < 0.03 { continue }
+                // 1) cheap probe: a thumbnail is enough to know the colour of the top strip
+                guard let thumb = self.grab(url, at: secs, maxSize: CGSize(width: 192, height: 108)),
+                      let c = self.topColor(thumb) else { continue }
+                if let last = self.lastColor[id], abs(last[0] - c[0]) + abs(last[1] - c[1]) + abs(last[2] - c[2]) < 0.06 { continue }
+                // never touch the system wallpaper more often than every 10 s
+                if let t = self.lastSet[id], Date().timeIntervalSince(t) < 10 { continue }
+                // 2) the colour changed: now make the real frame
+                guard let cg = self.grab(url, at: secs, maxSize: CGSize(width: 1280, height: 720)) else { continue }
                 let file = dir.appendingPathComponent("live-\(id)-\(suffix).jpg")
                 let rep = NSBitmapImageRep(cgImage: cg)
                 guard let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8]),
                       (try? data.write(to: file)) != nil else { continue }
                 self.lastColor[id] = c
+                self.lastSet[id] = Date()
                 out.append((screen, file))
             }
             DispatchQueue.main.async {
@@ -108,15 +127,17 @@ final class DesktopSync {
         }
     }
 
-    private func grab(_ url: URL, at secs: Double) -> CGImage? {
+    private func grab(_ url: URL, at secs: Double, maxSize: CGSize) -> CGImage? {
+        let key = "\(url.path)|\(Int(maxSize.width))"
         let gen: AVAssetImageGenerator
-        if let g = generators[url] { gen = g } else {
+        if let g = generators[key] { gen = g } else {
             let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
             g.appliesPreferredTrackTransform = true
-            g.maximumSize = CGSize(width: 1280, height: 720)
-            g.requestedTimeToleranceBefore = CMTime(seconds: 0.1, preferredTimescale: 600)
-            g.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
-            generators = [url: g]          // only the current video is kept
+            g.maximumSize = maxSize
+            g.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+            g.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+            generators = generators.filter { $0.key.hasPrefix(url.path + "|") }   // only the current video is kept
+            generators[key] = g
             gen = g
         }
         let dur = gen.asset.duration.seconds

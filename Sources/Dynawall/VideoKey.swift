@@ -24,33 +24,44 @@ enum VideoKey {
         let item = AVPlayerItem(asset: asset)
         guard key != "none" else { return item }
 
-        let cube: Data? = (key == "green" || key == "blue") ? chromaCube(key: key, amount: amount) : nil
-        let gain = CGFloat(1 + amount * 7)
+        let cube = Self.cube(key: key, amount: amount)
 
         let comp = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { request in
             let src = request.sourceImage
-            var out = src
-            if key == "black" {
-                // alpha = brightness * gain, colours unchanged: black becomes transparent
-                if let f = CIFilter(name: "CIColorMatrix") {
-                    f.setValue(src, forKey: kCIInputImageKey)
-                    f.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputRVector")
-                    f.setValue(CIVector(x: 0, y: 1, z: 0, w: 0), forKey: "inputGVector")
-                    f.setValue(CIVector(x: 0, y: 0, z: 1, w: 0), forKey: "inputBVector")
-                    f.setValue(CIVector(x: gain / 3, y: gain / 3, z: gain / 3, w: 0), forKey: "inputAVector")
-                    f.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBiasVector")
-                    out = f.outputImage ?? src
-                }
-            } else if let cube = cube, let f = CIFilter(name: "CIColorCube") {
-                f.setValue(64, forKey: "inputCubeDimension")
-                f.setValue(cube, forKey: "inputCubeData")
-                f.setValue(src, forKey: kCIInputImageKey)
-                out = f.outputImage ?? src
-            }
+            let out = Self.apply(src, key: key, amount: amount, cube: cube)
             request.finish(with: out.cropped(to: src.extent), context: nil)
         })
         item.videoComposition = comp
         return item
+    }
+
+    /// Colour cube for the green / blue chroma keys (nil for the others).
+    static func cube(key: String, amount: Double) -> Data? {
+        (key == "green" || key == "blue") ? chromaCube(key: key, amount: amount) : nil
+    }
+
+    /// The keying filter on its own, so it can run live (makeItem) or be baked into a file (VideoOptimizer).
+    static func apply(_ src: CIImage, key: String, amount: Double, cube: Data?) -> CIImage {
+        var out = src
+        let gain = CGFloat(1 + amount * 7)
+        if key == "black" {
+            // alpha = brightness * gain, colours unchanged: black becomes transparent
+            if let f = CIFilter(name: "CIColorMatrix") {
+                f.setValue(src, forKey: kCIInputImageKey)
+                f.setValue(CIVector(x: 1, y: 0, z: 0, w: 0), forKey: "inputRVector")
+                f.setValue(CIVector(x: 0, y: 1, z: 0, w: 0), forKey: "inputGVector")
+                f.setValue(CIVector(x: 0, y: 0, z: 1, w: 0), forKey: "inputBVector")
+                f.setValue(CIVector(x: gain / 3, y: gain / 3, z: gain / 3, w: 0), forKey: "inputAVector")
+                f.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBiasVector")
+                out = f.outputImage ?? src
+            }
+        } else if let cube = cube, let f = CIFilter(name: "CIColorCube") {
+            f.setValue(64, forKey: "inputCubeDimension")
+            f.setValue(cube, forKey: "inputCubeData")
+            f.setValue(src, forKey: kCIInputImageKey)
+            out = f.outputImage ?? src
+        }
+        return out
     }
 
     private static var cubeCache: [String: Data] = [:]

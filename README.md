@@ -17,6 +17,15 @@ Layer stack, bottom to top:
 ## Foreground video
 H.264 MP4 has no transparency. Use HEVC with alpha (.mov) or ProRes 4444.
 
+## Performance (Settings > Performance)
+Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
+
+- **Auto-optimizer.** Each picked video is analysed. If it is larger than the screen, above 60 fps, over-bitrate, 10-bit/HDR, or in a codec the Mac can't decode in hardware (ProRes, etc.), it is re-encoded once and cached in `~/Library/Application Support/Dynawall/Optimized/`: scaled to your screen's pixels (never upscaled), H.264 High 8-bit 4:2:0 (Quick Sync decode on every Intel Mac) or HEVC when hardware HEVC exists, bitrate = pixels x fps x bits-per-pixel, 2 s GOP, BT.709, no audio. Efficient files are played as they are. The old video keeps playing while a new one is encoding.
+- **Quality presets.** Efficient (cap 1080p), Balanced (cap 1440p), Crisp (cap 4K). Always limited to the biggest connected screen.
+- **Foreground keying is baked in.** Remove black / green / blue is applied once during optimization and stored as HEVC-with-alpha, so no live Core Image filter runs at play time. If HEVC-with-alpha can't be written on the Mac, the old live filter is used.
+- **Pauses when nobody can see it.** Per screen, when windows or a full-screen app cover the desktop; for everyone when the display sleeps, the Mac is locked, the screen saver runs, in Low Power Mode (default) or on battery (optional). Mods get `vw.paused = true` and system polling stops.
+- **Less background work.** The menu bar tint sync (was a 1280x720 frame decode + JPEG + wallpaper change every second) now probes a 192x108 thumbnail every 5 s (configurable / off) and only updates the system wallpaper when the colour really changed, at most every 10 s. Glass-text backdrops refresh every 1.5 s by default (configurable). Empty layers (no widgets / mods / foreground) are hidden so the compositor doesn't blend them. The bottom video layer is opaque.
+
 ## Mods
 Import via Settings > Mods (button, or drag a `.dymod` / `.vwmod` / `.zip` / folder onto the tab).
 Share a mod with **Export…** next to it in the library: it writes a `.dymod` (a zip with `manifest.json` at its root). `.vwmod` files from VideoWallpaper keep importing.
@@ -59,6 +68,23 @@ Option types: `color`, `number`, `bool`, `text`. The settings UI is generated fr
 
 Manifest extras: `"fill": true` makes a mod fill the whole screen by default.
 Layers: Background (above the background video, below widgets), Behind subject, In front.
+
+### Rotation (X / Y / Z) without clipping
+A mod lives in a box (its web view) and anything drawn outside the box is cut off. When a mod is rotated, Dynawall now makes the
+box bigger around the same centre, so the rotated page fits. The mod's own layout size does not change.
+
+- **User:** Settings > Mods > the mod > **Rotation**: X tilt, Y turn, Z spin (degrees), Depth (perspective), Extra room (px).
+  The margin is automatic: (diagonal - short side) / 2, and 35 % more when X or Y is used. "Extra room" is added on top (the larger of the two wins).
+- **Manifest default** (every key optional):
+  `"rotation": {"x": 0, "y": 0, "z": 15, "perspective": 1000, "room": 0, "mode": "app"}`
+- **`mode: "app"` (default):** Dynawall rotates the page for you (CSS transform on `<html>`, perspective, centre origin).
+- **`mode: "mod"`:** the mod rotates itself. Dynawall only gives it room and the numbers. Set `room` in the manifest if the mod
+  rotates by more than the user-set angles imply (e.g. an animation that spins on its own).
+- **JS:** `dy.rotation` = `{x, y, z, perspective, mode}`, `dy.onRotation(fn)`, and `dy.stage` = `{width, height, margin}` (px).
+- **CSS variables on `<html>`:** `--dy-rot-x`, `--dy-rot-y`, `--dy-rot-z` (deg), `--dy-perspective`, `--dy-stage-w`, `--dy-stage-h`, `--dy-stage-margin`.
+- **Layout rule:** when a margin is active, the page's `<html>` is pinned to the mod's box (`--dy-stage-w` x `--dy-stage-h`) inside the bigger
+  web view. Use `%` / the stage variables for sizes. `vw` / `vh` now measure the bigger web view, not the box.
+- Mods with no rotation and no `room` behave exactly as before. Fill-screen mods get no extra room (the screen is the limit).
 
 ### Audio source
 Settings > Audio: all system audio, one app, or the default input device.
