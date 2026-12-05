@@ -53,8 +53,12 @@ final class OverlayView: NSView {
     init(model: MaskModel) {
         self.model = model
         super.init(frame: .zero)
+        registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    private var dropHighlight = false { didSet { needsDisplay = true } }
+    private var dragPushedUndo = false
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -129,6 +133,16 @@ final class OverlayView: NSView {
             }
         }
         if let id = model.drawingID, let s = model.shapes.first(where: { $0.id == id }),
+           let first = s.points(at: t).first, s.points(at: t).count >= 3, let h = hover,
+           dist(viewPoint(first, r), h) < 10 {
+            // hovering the start point: it will close the shape
+            let c = viewPoint(first, r)
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 9, y: c.y - 9, width: 18, height: 18))
+            ring.lineWidth = 2
+            NSColor.systemYellow.setStroke()
+            ring.stroke()
+        }
+        if let id = model.drawingID, let s = model.shapes.first(where: { $0.id == id }),
            let last = s.points(at: t).last, let h = hover {
             let b = NSBezierPath()
             b.move(to: viewPoint(last, r))
@@ -137,6 +151,33 @@ final class OverlayView: NSView {
             NSColor.white.setStroke()
             b.stroke()
         }
+        if dropHighlight {
+            let o = NSBezierPath(rect: bounds.insetBy(dx: 3, dy: 3))
+            o.lineWidth = 3
+            NSColor.controlAccentColor.setStroke()
+            o.stroke()
+        }
+    }
+
+    // MARK: drag and drop (video or .vwmask project)
+
+    private func dropURL(_ info: NSDraggingInfo) -> URL? {
+        let opts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: opts) as? [URL])?.first
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let u = dropURL(sender), ["mp4", "mov", "m4v", "vwmask"].contains(u.pathExtension.lowercased())
+        else { return [] }
+        dropHighlight = true
+        return .copy
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { dropHighlight = false }
+    override func draggingEnded(_ sender: NSDraggingInfo) { dropHighlight = false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropHighlight = false
+        guard let u = dropURL(sender) else { return false }
+        return model.handleDrop(u)
     }
 
     override func updateTrackingAreas() {
@@ -172,9 +213,12 @@ final class OverlayView: NSView {
         switch model.tool {
         case .draw:
             if let id = model.drawingID, let s = model.shapes.first(where: { $0.id == id }) {
-                let first = s.keys.first?.pts ?? []
-                if event.clickCount >= 2 || (first.count >= 3 && dist(viewPoint(first[0], r), p) < 10) {
-                    model.finishDrawing()
+                let first = s.points(at: t)
+                if first.count >= 3 && dist(viewPoint(first[0], r), p) < 10 {
+                    // only a click back on the starting point joins the shape
+                    model.closeDrawing()
+                } else if first.count < 3 && first.count >= 1 && dist(viewPoint(first[0], r), p) < 10 {
+                    break   // too few points to close, and no duplicate point on the start
                 } else {
                     model.addPoint(toPt(p))
                 }
@@ -235,11 +279,13 @@ final class OverlayView: NSView {
             model.viewPan = CGPoint(x: pan0.x + p.x - s.x, y: pan0.y + p.y - s.y)
         case .vertex(let id, let vi, let ki0):
             guard let si = model.indexOf(id) else { return }
+            if !dragPushedUndo { model.pushUndo(); dragPushedUndo = true }
             let ki = ki0 ?? model.ensureKey(si)
             drag = .vertex(id: id, vi: vi, ki: ki)
             model.moveVertex(shape: id, index: vi, to: toPt(p), keyIndex: ki)
         case .shape(let id, let ki0, let base, let start):
             guard let si = model.indexOf(id) else { return }
+            if !dragPushedUndo { model.pushUndo(); dragPushedUndo = true }
             let ki = ki0 ?? model.ensureKey(si)
             drag = .shape(id: id, ki: ki, base: base, start: start)
             let cur = toPt(p)
@@ -248,7 +294,7 @@ final class OverlayView: NSView {
         }
     }
 
-    override func mouseUp(with event: NSEvent) { drag = .none }
+    override func mouseUp(with event: NSEvent) { drag = .none; dragPushedUndo = false }
 
     // MARK: zoom / pan
 
@@ -281,16 +327,76 @@ final class OverlayView: NSView {
 
     // MARK: keys
 
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 36, 76: model.finishDrawing()                         // return / enter
-        case 53: model.cancelDrawing()                             // esc
-        case 51, 117: if model.drawingID == nil { model.deleteSelected() }   // delete
-        case 49: model.togglePlay()                                // space
-        case 123: model.step(-1)                                   // left arrow
-        case 124: model.step(1)                                    // right arrow
-        default: super.keyDown(with: event)
+    /// Cmd shortcuts. Handled here so they work wherever focus is inside the studio window,
+    /// but not while a text field is being edited (so copy / paste / undo still work in the file-name box).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.isKeyWindow == true, !(window?.firstResponder is NSText) else { return false }
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard mods.contains(.command), !mods.contains(.control), !mods.contains(.option),
+              let ch = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        let shift = mods.contains(.shift)
+        switch ch {
+        case "z": shift ? model.redo() : model.undo()
+        case "y": model.redo()
+        case "c": model.copySelected()
+        case "x": model.cutSelected()
+        case "v": model.paste()
+        case "d": model.duplicateSelected()
+        case "o": shift ? model.openProjectPanel() : model.openVideoPanel()
+        case "s": model.saveProjectPanel()
+        case "=", "+": model.zoomBy(1.25)
+        case "-": model.zoomBy(1 / 1.25)
+        case "0": model.fitView()
+        case "1": model.fitView()
+        default: return false
         }
+        needsDisplay = true
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        let shift = mods.contains(.shift), opt = mods.contains(.option)
+        let hasSel = model.selectedID != nil && model.drawingID == nil
+
+        // Option + arrows nudge the selected shape (Shift = bigger step)
+        if opt, hasSel, [123, 124, 125, 126].contains(event.keyCode) {
+            let d = shift ? 0.01 : 0.002
+            switch event.keyCode {
+            case 123: model.nudgeSelected(dx: -d, dy: 0)
+            case 124: model.nudgeSelected(dx: d, dy: 0)
+            case 125: model.nudgeSelected(dx: 0, dy: d)
+            default:  model.nudgeSelected(dx: 0, dy: -d)
+            }
+            return
+        }
+
+        switch event.keyCode {
+        case 53: model.cancelDrawing()                              // esc: drop the unfinished shape
+        case 51, 117:                                               // delete / forward delete
+            if model.drawingID != nil { model.removeLastPoint() } else { model.deleteSelected() }
+        case 49: model.togglePlay()                                 // space
+        case 123: model.step(shift ? -10 : -1)                      // left arrow
+        case 124: model.step(shift ? 10 : 1)                        // right arrow
+        case 115: model.seek(model.trimIn)                          // home
+        case 119: model.seek(model.trimOut)                         // end
+        case 48: model.selectNext(shift ? -1 : 1)                   // tab / shift-tab
+        default:
+            if mods.isEmpty || mods == .shift, let ch = event.charactersIgnoringModifiers?.lowercased() {
+                switch ch {
+                case "v": model.tool = .edit                        // select / edit
+                case "p", "d": model.tool = .draw                   // pen / draw
+                case "h": model.tool = .hand
+                case "i": model.trimIn = min(model.currentTime, model.trimOut - 0.1)
+                case "o": model.trimOut = max(model.currentTime, model.trimIn + 0.1)
+                case "k": model.addKeyHere()
+                default: super.keyDown(with: event)
+                }
+            } else {
+                super.keyDown(with: event)
+            }
+        }
+        needsDisplay = true
     }
 }
 

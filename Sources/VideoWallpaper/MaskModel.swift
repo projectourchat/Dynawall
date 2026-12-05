@@ -35,8 +35,10 @@ final class MaskModel: ObservableObject {
 
     @Published var shapes: [MaskShape] = [] { didSet { commit() } }
     @Published var selectedID: UUID?
-    @Published var drawingID: UUID?
-    @Published var tool: Tool = .draw
+    @Published var drawingID: UUID? { didSet { commit() } }
+    @Published var tool: Tool = .draw {
+        didSet { if tool == .edit && drawingID != nil { cancelDrawing() } }
+    }
     @Published var drawSubtract = false
 
     @Published var auto = "off" { didSet { commit() } }
@@ -62,6 +64,9 @@ final class MaskModel: ObservableObject {
     private var refreshWork: DispatchWorkItem?
     private var cancelFlag = false
     private let keyEps = 0.02
+    private var undoStack: [[MaskShape]] = []
+    private var redoStack: [[MaskShape]] = []
+    private static var clipboard: [MaskShape] = []
 
     init() {
         player.isMuted = true
@@ -85,6 +90,8 @@ final class MaskModel: ObservableObject {
         trimIn = 0
         trimOut = duration
         shapes = []
+        undoStack = []
+        redoStack = []
         selectedID = nil
         drawingID = nil
         viewZoom = 1
@@ -143,7 +150,8 @@ final class MaskModel: ObservableObject {
     }
 
     private func commit() {
-        box.set(MaskSnapshot(shapes: shapes, auto: auto, feather: feather, expand: expand, invert: invert, matte: matte))
+        let drawn = drawingID
+        box.set(MaskSnapshot(shapes: shapes.filter { $0.id != drawn }, auto: auto, feather: feather, expand: expand, invert: invert, matte: matte))
         refreshWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.refreshFrame() }
         refreshWork = w
@@ -162,6 +170,7 @@ final class MaskModel: ObservableObject {
 
     @discardableResult
     func newShape(first: Pt) -> UUID {
+        pushUndo()
         let s = MaskShape(name: "\(drawSubtract ? "Cut" : "Shape") \(shapes.count + 1)",
                           subtract: drawSubtract,
                           keys: [MaskKey(t: currentTime, pts: [first])])
@@ -176,19 +185,113 @@ final class MaskModel: ObservableObject {
         for k in shapes[i].keys.indices { shapes[i].keys[k].pts.append(p) }
     }
 
-    func finishDrawing() {
-        if let id = drawingID, let i = indexOf(id) {
-            let count = shapes[i].keys.first?.pts.count ?? 0
-            if count < 3 { shapes.remove(at: i); selectedID = nil }
-        }
+    /// Number of points placed so far in the shape being drawn.
+    var drawingPointCount: Int {
+        guard let id = drawingID, let i = indexOf(id) else { return 0 }
+        return shapes[i].keys.first?.pts.count ?? 0
+    }
+
+    /// The shape only joins up into a polygon when the user clicks its first point again (needs 3+ points).
+    func closeDrawing() {
+        guard drawingID != nil, drawingPointCount >= 3 else { return }
         drawingID = nil
         if tool == .draw { tool = .edit }
     }
 
-    func cancelDrawing() {
-        if let id = drawingID, let i = indexOf(id) { shapes.remove(at: i); selectedID = nil }
-        drawingID = nil
+    /// Takes back the last point while drawing (Delete / Cmd-Z). Removing the only point cancels the shape.
+    func removeLastPoint() {
+        guard let id = drawingID, let i = indexOf(id) else { return }
+        if drawingPointCount <= 1 { cancelDrawing(); return }
+        for k in shapes[i].keys.indices { shapes[i].keys[k].pts.removeLast() }
     }
+
+    func cancelDrawing() {
+        guard let id = drawingID else { return }
+        drawingID = nil
+        if let i = indexOf(id) {
+            shapes.remove(at: i)
+            // the shape never existed as far as undo is concerned
+            if !undoStack.isEmpty { undoStack.removeLast() }
+        }
+        selectedID = nil
+    }
+
+    // MARK: - Undo / redo
+
+    func pushUndo() {
+        undoStack.append(shapes)
+        if undoStack.count > 100 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    func undo() {
+        if drawingID != nil { removeLastPoint(); return }
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(shapes)
+        shapes = prev
+        if let id = selectedID, indexOf(id) == nil { selectedID = nil }
+    }
+
+    func redo() {
+        guard drawingID == nil, let next = redoStack.popLast() else { return }
+        undoStack.append(shapes)
+        shapes = next
+        if let id = selectedID, indexOf(id) == nil { selectedID = nil }
+    }
+
+    // MARK: - Clipboard
+
+    func copySelected() {
+        guard let id = selectedID, let i = indexOf(id), drawingID == nil else { return }
+        MaskModel.clipboard = [shapes[i]]
+    }
+
+    func cutSelected() {
+        guard drawingID == nil, selectedID != nil else { return }
+        copySelected()
+        deleteSelected()
+    }
+
+    func paste() {
+        guard drawingID == nil, let src = MaskModel.clipboard.first else { return }
+        pushUndo()
+        var s = src
+        s.id = UUID()
+        s.name = src.name.hasSuffix(" copy") ? src.name : src.name + " copy"
+        for k in s.keys.indices {
+            s.keys[k].pts = s.keys[k].pts.map { Pt(x: $0.x + 0.02, y: $0.y + 0.02) }
+        }
+        shapes.append(s)
+        selectedID = s.id
+        MaskModel.clipboard = [s]          // pasting again keeps stepping the offset
+    }
+
+    func duplicateSelected() {
+        guard drawingID == nil, selectedID != nil else { return }
+        copySelected()
+        paste()
+    }
+
+    /// Tab / Shift-Tab: select the next / previous shape.
+    func selectNext(_ dir: Int) {
+        guard !shapes.isEmpty, drawingID == nil else { return }
+        let cur = selectedID.flatMap { indexOf($0) } ?? (dir > 0 ? -1 : 0)
+        let n = shapes.count
+        selectedID = shapes[((cur + dir) % n + n) % n].id
+    }
+
+    /// Nudges the selected shape (in video space) at the current time, making a keyframe if needed.
+    func nudgeSelected(dx: Double, dy: Double) {
+        guard drawingID == nil, let id = selectedID, let si = indexOf(id) else { return }
+        pushUndo()
+        let ki = ensureKey(si)
+        shapes[si].keys[ki].pts = shapes[si].keys[ki].pts.map { Pt(x: $0.x + dx, y: $0.y + dy) }
+    }
+
+    // MARK: - View helpers
+
+    func zoomBy(_ f: CGFloat) { viewZoom = min(40, max(0.2, viewZoom * f)) }
+    func fitView() { viewZoom = 1; viewPan = .zero }
 
     /// Makes sure the shape has a keyframe at the current time and returns its index.
     @discardableResult
@@ -213,6 +316,7 @@ final class MaskModel: ObservableObject {
 
     func insertVertex(shape id: UUID, after vi: Int) {
         guard let si = indexOf(id) else { return }
+        pushUndo()
         for k in shapes[si].keys.indices {
             var pts = shapes[si].keys[k].pts
             guard vi < pts.count else { continue }
@@ -224,6 +328,7 @@ final class MaskModel: ObservableObject {
 
     func deleteVertex(shape id: UUID, index vi: Int) {
         guard let si = indexOf(id), (shapes[si].keys.first?.pts.count ?? 0) > 3 else { return }
+        pushUndo()
         for k in shapes[si].keys.indices where vi < shapes[si].keys[k].pts.count {
             shapes[si].keys[k].pts.remove(at: vi)
         }
@@ -231,26 +336,68 @@ final class MaskModel: ObservableObject {
 
     func addKeyHere() {
         guard let id = selectedID, let si = indexOf(id) else { return }
+        pushUndo()
         ensureKey(si)
     }
 
     func deleteKeyHere() {
         guard let id = selectedID, let si = indexOf(id), shapes[si].keys.count > 1 else { return }
+        pushUndo()
         shapes[si].keys.removeAll { abs($0.t - currentTime) < keyEps }
         if shapes[si].keys.isEmpty { shapes.remove(at: si); selectedID = nil }
     }
 
     func deleteSelected() {
         guard let id = selectedID, let i = indexOf(id) else { return }
+        if drawingID == id { cancelDrawing(); return }
+        pushUndo()
         shapes.remove(at: i)
         selectedID = nil
-        if drawingID == id { drawingID = nil }
     }
 
     func clearAll() {
+        if drawingID != nil { cancelDrawing() }
+        guard !shapes.isEmpty else { return }
+        pushUndo()
         shapes = []
         selectedID = nil
         drawingID = nil
+    }
+
+    // MARK: - File panels (also used by Cmd-O / Cmd-S)
+
+    func openVideoPanel() {
+        let p = NSOpenPanel()
+        p.allowedFileTypes = ["mp4", "mov", "m4v"]
+        p.canChooseDirectories = false
+        if p.runModal() == .OK, let u = p.url { load(u) }
+    }
+
+    func openProjectPanel() {
+        let p = NSOpenPanel()
+        p.allowedFileTypes = ["vwmask"]
+        p.canChooseDirectories = false
+        if p.runModal() == .OK, let u = p.url { openProject(from: u) }
+    }
+
+    func saveProjectPanel() {
+        guard url != nil else { return }
+        let p = NSSavePanel()
+        p.allowedFileTypes = ["vwmask"]
+        p.nameFieldStringValue = (url?.deletingPathExtension().lastPathComponent ?? "mask") + ".vwmask"
+        if p.runModal() == .OK, let u = p.url { saveProject(to: u) }
+    }
+
+    /// Handles a file dropped on the studio: a video loads, a .vwmask project opens.
+    @discardableResult
+    func handleDrop(_ u: URL) -> Bool {
+        switch u.pathExtension.lowercased() {
+        case "mp4", "mov", "m4v": load(u); return true
+        case "vwmask": openProject(from: u); return true
+        default:
+            status = "Drop a video (.mp4, .mov, .m4v) or a .vwmask project."
+            return false
+        }
     }
 
     // MARK: - Projects

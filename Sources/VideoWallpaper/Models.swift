@@ -22,6 +22,8 @@ struct WidgetItem: Codable, Identifiable, Equatable {
     var size: Double = 140
     var opacity: Double = 1
     var colorHex: String = "#FFFFFF"
+    var fontName: String? = nil
+    var glass: GlassConfig? = nil
 }
 
 final class SettingsStore: ObservableObject {

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let pauseItem = NSMenuItem(title: "Pause", action: #selector(togglePause), keyEquivalent: "p")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        FontLibrary.shared.reload()
         ModLibrary.shared.installBuiltins()
         controller = WallpaperController(store: .shared)
         AudioController.shared.start(store: .shared)
@@ -26,6 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
 
         openSettings()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopSync.shared.stop()
+        DesktopSync.shared.restore()
     }
 
     @objc func openSettings() {

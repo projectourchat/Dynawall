@@ -51,25 +51,30 @@ struct WidgetView: View {
     }()
 
     var body: some View {
-        Group {
+        let g = item.glass.flatMap { $0.isOn ? $0 : nil }
+        return Group {
             switch item.kind {
             case .clock:
                 TickingText(interval: 1,
-                            font: .system(size: CGFloat(item.size), weight: .thin, design: .rounded)) {
+                            font: widgetFont(item.fontName, size: CGFloat(item.size), weight: .thin, design: .rounded)) {
                     Self.time.string(from: $0)
                 }
             case .date:
                 TickingText(interval: 30,
-                            font: .system(size: CGFloat(item.size) * 0.35, weight: .medium)) {
+                            font: widgetFont(item.fontName, size: CGFloat(item.size) * 0.35, weight: .medium)) {
                     Self.day.string(from: $0)
                 }
             case .text:
                 Text(item.text)
-                    .font(.system(size: CGFloat(item.size) * 0.4, weight: .semibold))
+                    .font(widgetFont(item.fontName, size: CGFloat(item.size) * 0.4, weight: .semibold))
             }
         }
         .foregroundColor(Color(hex: item.colorHex))
         .opacity(item.opacity)
-        .shadow(color: Color.black.opacity(0.25), radius: 6)
+        .shadow(color: Color.black.opacity(g == nil ? 0.25 : 0.12), radius: 6)
+        .padding(g.map { CGFloat($0.padding) } ?? 0)
+        .background(Group {
+            if let g = g { GlassBackground(cfg: g) }
+        })
     }
 }

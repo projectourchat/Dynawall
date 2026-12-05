@@ -7,6 +7,13 @@ final class LoopingVideoView: NSView {
     private let playerLayer = AVPlayerLayer()
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
+    private(set) var currentURL: URL?
+
+    /// Playback position inside the current loop, used to grab the frame that is on screen right now.
+    var currentSeconds: Double {
+        let t = player?.currentTime().seconds ?? 0
+        return t.isFinite ? max(0, t) : 0
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -33,6 +40,7 @@ final class LoopingVideoView: NSView {
         looper = nil
         player = nil
         playerLayer.player = nil
+        currentURL = url
         guard let url = url else { return }
         let p = AVQueuePlayer()
         p.isMuted = true
@@ -53,6 +61,7 @@ final class LoopingVideoView: NSView {
 final class WallpaperWindow: NSWindow {
     let back = LoopingVideoView()
     let front = LoopingVideoView()
+    let screenRef: NSScreen
     let widgets: NSHostingView<WidgetLayerView>
     let modsBG: NSHostingView<ModLayerView>
     let modsMid: NSHostingView<ModLayerView>
@@ -63,6 +72,7 @@ final class WallpaperWindow: NSWindow {
         modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background))
         modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle))
         modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top))
+        screenRef = screen
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
@@ -102,6 +112,7 @@ final class WallpaperController {
 
         store.$backVideoURL.dropFirst().sink { [weak self] u in
             self?.windows.forEach { $0.back.load(u) }
+            DesktopSync.shared.apply(video: u)
         }.store(in: &bag)
         Publishers.CombineLatest3(store.$frontVideoURL, store.$frontKey, store.$keyAmount)
             .dropFirst()
@@ -120,11 +131,15 @@ final class WallpaperController {
         windows = NSScreen.screens.map { WallpaperWindow(screen: $0, store: store) }
         windows.forEach { $0.orderBack(nil) }
         setPaused(paused)
+        // keep the menu bar tint in step with the wallpaper (also covers screens being plugged in)
+        DesktopSync.shared.apply(video: store.backVideoURL, force: true)
+        DesktopSync.shared.startLive { [weak self] in self?.windows ?? [] }
     }
 
     func setPaused(_ p: Bool) {
         paused = p
         SystemMonitor.shared.paused = p
         windows.forEach { $0.back.setPaused(p); $0.front.setPaused(p) }
+        DesktopSync.shared.paused = p
     }
 }

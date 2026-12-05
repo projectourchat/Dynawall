@@ -62,6 +62,7 @@ struct VideoPicker: View {
 struct WidgetEditor: View {
     @Binding var item: WidgetItem
     var onDelete: () -> Void
+    @ObservedObject var fonts = FontLibrary.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -78,6 +79,17 @@ struct WidgetEditor: View {
             ColorPicker("Color", selection: Binding(
                 get: { Color(hex: item.colorHex) },
                 set: { item.colorHex = $0.hex }))
+            HStack {
+                Picker("Font", selection: Binding(get: { item.fontName ?? "" },
+                                                  set: { item.fontName = $0.isEmpty ? nil : $0 })) {
+                    Text("System").tag("")
+                    ForEach(fonts.allFamilies, id: \.self) { f in
+                        Text(fonts.isImported(f) ? "★ \(f)" : f).tag(f)
+                    }
+                }
+                Button("Import…") { fonts.pickAndImport() }
+            }
+            GlassControls(glass: $item.glass, defaultPadding: 22)
         }
     }
 

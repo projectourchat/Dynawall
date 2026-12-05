@@ -51,9 +51,9 @@ struct MaskStudioView: View {
             GroupBox(label: Text("Source").font(.headline)) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Button("Open video…", action: openVideo)
-                        Button("Open project…", action: openProject)
-                        Button("Save project…", action: saveProject).disabled(model.url == nil)
+                        Button("Open video…") { model.openVideoPanel() }
+                        Button("Open project…") { model.openProjectPanel() }
+                        Button("Save project…") { model.saveProjectPanel() }.disabled(model.url == nil)
                     }
                     Text(model.url?.lastPathComponent ?? "No video loaded").font(.caption).foregroundColor(.secondary)
                     if model.duration > 0 {
@@ -76,7 +76,10 @@ struct MaskStudioView: View {
                         Text("Cut out (subtract)").tag(true)
                     }.pickerStyle(SegmentedPickerStyle())
                     HStack {
-                        Button("Close shape") { model.finishDrawing() }.disabled(model.drawingID == nil)
+                        Button("Undo") { model.undo() }
+                        Button("Redo") { model.redo() }
+                    }
+                    HStack {
                         Button("Add keyframe") { model.addKeyHere() }.disabled(model.selectedID == nil)
                     }
                     HStack {
@@ -98,7 +101,7 @@ struct MaskStudioView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { model.selectedID = s.id }
                     }
-                    Text("Draw: click to place points, click the first point (or double-click) to close.\nEdit: drag a point or a whole shape. Changing a shape at a different time makes a keyframe, and it morphs between keyframes. Double-click an edge to add a point, Shift-click a point to delete it.\nZoom with pinch or ⌘-scroll, pan with two fingers or the Hand tool (or hold ⌥). Space plays, ← → step frames.")
+                    Text("Draw: click to place points. The shape stays open until you click its first point again (it lights up) - nothing joins automatically. Delete or ⌘Z removes the last point, Esc discards the shape.\nEdit: drag a point or a whole shape. Changing a shape at a different time makes a keyframe, and it morphs between keyframes. Double-click an edge to add a point, Shift-click a point to delete it.\nDrop a video or .vwmask file anywhere on the canvas to open it.\n\nShortcuts: ⌘Z / ⇧⌘Z undo / redo · ⌘C ⌘X ⌘V ⌘D copy / cut / paste / duplicate · Delete remove · Tab next shape · ⌥ + arrows nudge (⇧ = bigger) · ⌘O / ⇧⌘O / ⌘S open video / project / save · ⌘+ ⌘- ⌘0 zoom / fit · V edit, P draw, H hand · K keyframe · I / O trim in / out · Space play · ← → frame (⇧ = 10) · Home / End.\nZoom with pinch or ⌘-scroll, pan with two fingers or the Hand tool (or hold ⌥ while dragging).")
                         .font(.caption).foregroundColor(.secondary)
                 }.padding(6)
             }
@@ -191,29 +194,6 @@ struct MaskStudioView: View {
             Slider(value: value, in: range)
             Text(String(format: "%.1f", value.wrappedValue)).frame(width: 36)
         }
-    }
-
-    // MARK: file panels
-
-    private func openVideo() {
-        let p = NSOpenPanel()
-        p.allowedFileTypes = ["mp4", "mov", "m4v"]
-        p.canChooseDirectories = false
-        if p.runModal() == .OK, let u = p.url { model.load(u) }
-    }
-
-    private func openProject() {
-        let p = NSOpenPanel()
-        p.allowedFileTypes = ["vwmask"]
-        p.canChooseDirectories = false
-        if p.runModal() == .OK, let u = p.url { model.openProject(from: u) }
-    }
-
-    private func saveProject() {
-        let p = NSSavePanel()
-        p.allowedFileTypes = ["vwmask"]
-        p.nameFieldStringValue = (model.url?.deletingPathExtension().lastPathComponent ?? "mask") + ".vwmask"
-        if p.runModal() == .OK, let u = p.url { model.saveProject(to: u) }
     }
 }
 

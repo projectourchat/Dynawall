@@ -50,6 +50,8 @@ struct ModManifest: Codable {
     var permissions: [String]?
     var fill: Bool?
     var options: [ModOption]?
+    var fonts: [String]?          // font families the mod wants (the app offers to import missing ones)
+    var glass: GlassConfig?       // optional default glass look, an object or just a style name
 }
 
 struct InstalledMod: Identifiable {
@@ -83,6 +85,7 @@ struct ModInstance: Codable, Identifiable, Equatable {
     var opacity: Double = 1
     var options: [String: Scalar] = [:]
     var fill: Bool? = nil
+    var glass: GlassConfig? = nil
 }
 
 enum ModError: LocalizedError {
@@ -189,6 +192,10 @@ final class ModLibrary: ObservableObject {
             try fm.copyItem(at: modRoot, to: dest)
         } catch { return .failure(.msg(error.localizedDescription)) }
         reload()
+        let missing = (m.fonts ?? []).filter { !FontLibrary.shared.isAvailable($0) }
+        if !missing.isEmpty {
+            DispatchQueue.main.async { FontLibrary.shared.promptImport(missing: missing, modName: m.name) }
+        }
         return .success(m)
     }
 }

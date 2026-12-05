@@ -29,7 +29,8 @@ enum BuiltinMods {
       "width": 460, "height": 460,
       "options": [
         {"id": "accent", "label": "Accent color", "type": "color", "default": "#00E5FF"},
-        {"id": "seconds", "label": "Show seconds", "type": "bool", "default": true}
+        {"id": "seconds", "label": "Show seconds", "type": "bool", "default": true},
+        {"id": "font", "label": "Font", "type": "font", "default": ""}
       ]
     }
     """#
@@ -58,6 +59,7 @@ enum BuiltinMods {
       if(vw.paused)return;
       const o=vw.options,a=o.accent||'#00E5FF',n=new Date(),w=innerWidth,h=innerHeight,m=Math.min(w,h);
       document.documentElement.style.setProperty('--a',a);
+      document.getElementById('t').style.fontFamily=o.font?'"'+o.font+'",-apple-system,sans-serif':'';
       x.clearRect(0,0,w,h);x.lineCap='round';x.shadowColor=a;x.shadowBlur=14;
       ring(w/2,h/2,m*.46,(n.getSeconds()+n.getMilliseconds()/1000)/60,3,a,1);
       ring(w/2,h/2,m*.41,vw.system.cpu/100,6,a,.9);

@@ -29,6 +29,18 @@ enum ModAPI {
           this.audio = a ? {bands: a.b, wave: a.w, level: a.l, bass: a.ba, mid: a.m, treble: a.t} : null;
           L.aud.forEach(f => f(this.audio));
         },
+        glass: null, fonts: [],
+        _setGlass(g) {
+          this.glass = g;
+          const r = document.documentElement; if (!r) return;
+          if (g) { r.style.setProperty('--vw-radius', g.corner + 'px'); r.style.setProperty('--vw-glass', g.style); }
+          else { r.style.removeProperty('--vw-radius'); r.style.removeProperty('--vw-glass'); }
+        },
+        _fontCSS(css) {
+          if (!css) return;
+          const add = () => { const e = document.createElement('style'); e.textContent = css; document.documentElement.appendChild(e); };
+          if (document.documentElement) add(); else document.addEventListener('DOMContentLoaded', add);
+        },
         _setOptions(o) { this.options = o; L.opt.forEach(f => f(o)); },
         _update(s) {
           this.system = s.system; this.paused = s.paused;
@@ -37,6 +49,7 @@ enum ModAPI {
           L.sys.forEach(f => f(this.system));
         }
       };
+      document.addEventListener('DOMContentLoaded', () => window.vw._setGlass(window.vw.glass));
     })();
     """#
 
@@ -60,12 +73,31 @@ struct ModWebView: NSViewRepresentable {
         return ModAPI.json(d)
     }
 
+    private func glassJSON() -> String {
+        guard let g = instance.glass, g.isOn, let d = try? JSONEncoder().encode(g),
+              let s = String(data: d, encoding: .utf8) else { return "null" }
+        return s
+    }
+
+    /// Imported fonts this mod can use: the ones it declares plus the ones chosen in its font options.
+    private func fontCSS() -> String {
+        var fams = mod.manifest.fonts ?? []
+        for o in mod.manifest.options ?? [] where o.type == "font" {
+            if case .s(let v)? = instance.options[o.id], !v.isEmpty { fams.append(v) }
+            else if case .s(let v) = o.defaultValue, !v.isEmpty { fams.append(v) }
+        }
+        return FontLibrary.shared.webCSS(for: fams)
+    }
+
+    private func familiesJSON() -> String { ModAPI.json(FontLibrary.shared.fonts.flatMap { $0.families }) }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let ucc = WKUserContentController()
         let first = optionsJSON()
-        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first);",
+        let fcss = fontCSS(), gj = glassJSON()
+        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first); vw.glass = \(gj); vw.fonts = \(familiesJSON()); vw._fontCSS(\(ModAPI.json([fcss]))[0]);",
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let conf = WKWebViewConfiguration()
         conf.userContentController = ucc
@@ -73,6 +105,8 @@ struct ModWebView: NSViewRepresentable {
         web.setValue(false, forKey: "drawsBackground")   // transparent
         context.coordinator.attach(web)
         context.coordinator.lastOptions = first
+        context.coordinator.lastGlass = gj
+        context.coordinator.lastFonts = fcss
 
         let url = mod.entryURL, dir = mod.dir
         if mod.manifest.permissions?.contains("network") == true {
@@ -93,11 +127,23 @@ struct ModWebView: NSViewRepresentable {
             context.coordinator.lastOptions = now
             web.evaluateJavaScript("window.vw && vw._setOptions(\(now))")
         }
+        let g = glassJSON()
+        if g != context.coordinator.lastGlass {
+            context.coordinator.lastGlass = g
+            web.evaluateJavaScript("window.vw && vw._setGlass(\(g))")
+        }
+        let fc = fontCSS()
+        if fc != context.coordinator.lastFonts {
+            context.coordinator.lastFonts = fc
+            web.evaluateJavaScript("window.vw && vw._fontCSS(\(ModAPI.json([fc]))[0])")
+        }
     }
 
     final class Coordinator {
         weak var web: WKWebView?
         var lastOptions = ""
+        var lastGlass = ""
+        var lastFonts = ""
         private var bag = Set<AnyCancellable>()
 
         func attach(_ w: WKWebView) {
@@ -132,7 +178,13 @@ struct ModLayerView: View {
             ZStack {
                 ForEach(store.mods.filter { $0.enabled && $0.layer == layer }) { inst in
                     if let mod = library.mod(inst.modID) {
-                        ModWebView(mod: mod, instance: inst)
+                        let g = inst.fill == true ? nil : inst.glass.flatMap { $0.isOn ? $0 : nil }
+                        ZStack {
+                            if let g = g { GlassBackground(cfg: g) }
+                            ModWebView(mod: mod, instance: inst)
+                                .padding(g.map { CGFloat($0.padding) } ?? 0)
+                                .clipShape(RoundedRectangle(cornerRadius: g.map { CGFloat($0.corner) } ?? 0, style: .continuous))
+                        }
                             .frame(width: inst.fill == true ? geo.size.width : CGFloat(inst.w),
                                    height: inst.fill == true ? geo.size.height : CGFloat(inst.h))
                             .opacity(inst.opacity)

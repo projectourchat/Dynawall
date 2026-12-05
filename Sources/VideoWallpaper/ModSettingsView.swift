@@ -7,6 +7,7 @@ struct SettingsView: View {
         TabView {
             LayersSettingsView(store: store).tabItem { Text("Layers & Widgets") }
             ModsSettingsView(store: store).tabItem { Text("Mods") }
+            FontsSettingsView().tabItem { Text("Fonts") }
             AudioSettingsView(store: store).tabItem { Text("Audio") }
         }
         .frame(minWidth: 540, minHeight: 640)
@@ -86,6 +87,12 @@ struct ModsSettingsView: View {
     }
 
     private func importURL(_ u: URL) {
+        if FontLibrary.exts.contains(u.pathExtension.lowercased()) {
+            let r = FontLibrary.shared.importFonts(from: [u])
+            message = r.added.isEmpty ? "Could not import that font" : "Imported font: " + r.added.joined(separator: ", ")
+            showMessage = true
+            return
+        }
         switch library.importMod(from: u) {
         case .success(let m): message = "Imported \(m.name)"
         case .failure(let e): message = e.localizedDescription
@@ -98,6 +105,7 @@ struct ModsSettingsView: View {
         if let w = mod.manifest.width { inst.w = w }
         if let h = mod.manifest.height { inst.h = h }
         inst.fill = mod.manifest.fill
+        inst.glass = mod.manifest.glass
         store.mods.append(inst)
     }
 }
@@ -106,6 +114,7 @@ struct ModInstanceEditor: View {
     @Binding var inst: ModInstance
     let mod: InstalledMod?
     var onRemove: () -> Void
+    @ObservedObject var fontLib = FontLibrary.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -125,6 +134,22 @@ struct ModInstanceEditor: View {
                 row("Height", $inst.h, 60...1400)
             }
             row("Opacity", $inst.opacity, 0.1...1)
+            if let m = mod {
+                let missing = (m.manifest.fonts ?? []).filter { !fontLib.isAvailable($0) }
+                if !missing.isEmpty {
+                    HStack {
+                        Text("Missing fonts: " + missing.joined(separator: ", "))
+                            .font(.caption).foregroundColor(.red)
+                        Spacer()
+                        Button("Import fonts…") { fontLib.pickAndImport() }
+                    }
+                }
+            }
+            if inst.fill == true {
+                Text("Glass is not available while the mod fills the screen.").font(.caption).foregroundColor(.secondary)
+            } else {
+                GlassControls(glass: $inst.glass, defaultPadding: 0)
+            }
             if let opts = mod?.manifest.options, !opts.isEmpty {
                 Text("Options").font(.subheadline).padding(.top, 4)
                 ForEach(opts) { OptionControl(opt: $0, values: $inst.options) }
@@ -153,6 +178,7 @@ struct OptionControl: View {
         Binding(get: { if case .n(let v) = current { return v }; return 0 },
                 set: { values[opt.id] = .n($0) })
     }
+    @ObservedObject var fonts = FontLibrary.shared
     private var bool: Binding<Bool> {
         Binding(get: { if case .b(let v) = current { return v }; return false },
                 set: { values[opt.id] = .b($0) })
@@ -171,6 +197,16 @@ struct OptionControl: View {
             }
         case "bool":
             Toggle(label, isOn: bool)
+        case "font":
+            HStack {
+                Picker(label, selection: str) {
+                    Text("Mod default").tag("")
+                    ForEach(fonts.allFamilies, id: \.self) { f in
+                        Text(fonts.isImported(f) ? "★ \(f)" : f).tag(f)
+                    }
+                }
+                Button("Import…") { fonts.pickAndImport() }
+            }
         default:
             TextField(label, text: str)
         }
