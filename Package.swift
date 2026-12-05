@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "VideoWallpaper",
+    name: "Dynawall",
     platforms: [.macOS(.v11)],
     targets: [
-        .executableTarget(name: "VideoWallpaper", path: "Sources/VideoWallpaper")
+        .executableTarget(name: "Dynawall", path: "Sources/Dynawall")
     ]
 )
