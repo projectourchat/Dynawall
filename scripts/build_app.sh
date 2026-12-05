@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --arch arm64 --arch x86_64
-BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+swift build -c release --arch x86_64
+BIN="$(swift build -c release --arch x86_64 --show-bin-path)"
 
 APP=build/VideoWallpaper.app
 rm -rf build
