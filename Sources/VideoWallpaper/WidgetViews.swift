@@ -42,6 +42,8 @@ struct TickingText: View {
 
 struct WidgetView: View {
     let item: WidgetItem
+    @State private var now = Date()
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private static let time: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
@@ -50,31 +52,40 @@ struct WidgetView: View {
         let f = DateFormatter(); f.dateFormat = "EEEE, d MMMM"; return f
     }()
 
+    private var string: String {
+        switch item.kind {
+        case .clock: return Self.time.string(from: now)
+        case .date: return Self.day.string(from: now)
+        case .text: return item.text
+        }
+    }
+
+    private var font: Font {
+        switch item.kind {
+        case .clock: return widgetFont(item.fontName, size: CGFloat(item.size), weight: .thin, design: .rounded)
+        case .date: return widgetFont(item.fontName, size: CGFloat(item.size) * 0.35, weight: .medium)
+        case .text: return widgetFont(item.fontName, size: CGFloat(item.size) * 0.4, weight: .semibold)
+        }
+    }
+
     var body: some View {
         let g = item.glass.flatMap { $0.isOn ? $0 : nil }
+        let panel = g.flatMap { $0.panel ? $0 : nil }
         return Group {
-            switch item.kind {
-            case .clock:
-                TickingText(interval: 1,
-                            font: widgetFont(item.fontName, size: CGFloat(item.size), weight: .thin, design: .rounded)) {
-                    Self.time.string(from: $0)
-                }
-            case .date:
-                TickingText(interval: 30,
-                            font: widgetFont(item.fontName, size: CGFloat(item.size) * 0.35, weight: .medium)) {
-                    Self.day.string(from: $0)
-                }
-            case .text:
-                Text(item.text)
-                    .font(widgetFont(item.fontName, size: CGFloat(item.size) * 0.4, weight: .semibold))
+            if let g = g {
+                GlassGlyphs(cfg: g, text: string, font: font, edgeWidth: max(1, CGFloat(item.size) * 0.01))
+            } else {
+                Text(string)
+                    .font(font)
+                    .foregroundColor(Color(hex: item.colorHex))
+                    .shadow(color: Color.black.opacity(0.25), radius: 6)
             }
         }
-        .foregroundColor(Color(hex: item.colorHex))
         .opacity(item.opacity)
-        .shadow(color: Color.black.opacity(g == nil ? 0.25 : 0.12), radius: 6)
-        .padding(g.map { CGFloat($0.padding) } ?? 0)
+        .padding(panel.map { CGFloat($0.padding) } ?? 0)
         .background(Group {
-            if let g = g { GlassBackground(cfg: g) }
+            if let p = panel { GlassBackground(cfg: p) }
         })
+        .onReceive(timer) { now = $0 }
     }
 }

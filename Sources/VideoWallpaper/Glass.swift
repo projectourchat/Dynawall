@@ -1,5 +1,7 @@
 import SwiftUI
 import AppKit
+import AVFoundation
+import CoreImage
 
 enum GlassStyle: String, Codable, CaseIterable, Identifiable {
     case off, frosted, bright, liquid
@@ -25,11 +27,12 @@ struct GlassConfig: Codable, Equatable {
     var border = 0.6          // 0...1 edge line strength
     var padding = 22.0
     var highlight = 0.7       // liquid: bright light rim
-    var glow = 0.5            // liquid: soft glow along the inside edge
+    var glow = 0.5            // liquid: soft light halo around the letters
+    var panel = false         // also draw a glass box behind (off by default: the glass is on the letters)
 
     var isOn: Bool { style != .off }
 
-    enum CodingKeys: String, CodingKey { case style, blur, tint, tintOpacity, corner, border, padding, highlight, glow }
+    enum CodingKeys: String, CodingKey { case style, blur, tint, tintOpacity, corner, border, padding, highlight, glow, panel }
 
     init() {}
 
@@ -56,6 +59,7 @@ struct GlassConfig: Codable, Equatable {
         g.padding = (try? c.decode(Double.self, forKey: .padding)) ?? g.padding
         g.highlight = (try? c.decode(Double.self, forKey: .highlight)) ?? g.highlight
         g.glow = (try? c.decode(Double.self, forKey: .glow)) ?? g.glow
+        g.panel = (try? c.decode(Bool.self, forKey: .panel)) ?? g.panel
         self = g
     }
 
@@ -66,12 +70,12 @@ struct GlassConfig: Codable, Equatable {
         case .off:
             break
         case .frosted:
-            g.tint = "#10151C"; g.tintOpacity = 0.35; g.corner = 24; g.border = 0.6
+            g.tint = "#D8E4F0"; g.tintOpacity = 0.28; g.corner = 24; g.border = 0.6
         case .bright:
-            g.tint = "#FFFFFF"; g.tintOpacity = 0.38; g.corner = 26; g.border = 0.8
+            g.tint = "#FFFFFF"; g.tintOpacity = 0.45; g.corner = 26; g.border = 0.8
         case .liquid:
-            g.tint = "#FFFFFF"; g.tintOpacity = 0.10; g.corner = 34; g.border = 0.9
-            g.blur = 0.85; g.highlight = 0.8; g.glow = 0.6
+            g.tint = "#FFFFFF"; g.tintOpacity = 0.14; g.corner = 34; g.border = 0.9
+            g.blur = 0.85; g.highlight = 0.9; g.glow = 0.6
         }
         return g
     }
@@ -96,6 +100,49 @@ struct EffectBlur: NSViewRepresentable {
     }
 }
 
+/// Glass that fills the letters / symbols themselves: the blurred wallpaper is masked by the text shape,
+/// with a light rim on the upper-left edges and a dark rim on the lower-right edges (a bevel).
+struct GlassGlyphs: View {
+    let cfg: GlassConfig
+    let text: String
+    let font: Font
+    var edgeWidth: CGFloat = 1
+
+    private func label() -> Text { Text(text).font(font) }
+
+    /// Only the part of the text that is not covered by a copy of itself shifted by (dx, dy): a thin edge.
+    private func rim(_ color: Color, dx: CGFloat, dy: CGFloat) -> some View {
+        label().foregroundColor(color)
+            .mask(ZStack {
+                Rectangle()
+                label().offset(x: dx, y: dy).blendMode(.destinationOut)
+            }.compositingGroup())
+    }
+
+    var body: some View {
+        let dark = cfg.style == .frosted
+        let liquid = cfg.style == .liquid
+        ZStack {
+            if liquid && cfg.glow > 0 {
+                label().foregroundColor(Color.white.opacity(0.4 * cfg.glow)).blur(radius: 5)
+            }
+            ZStack {
+                EffectBlur(dark: dark, strength: cfg.blur)
+                Color(hex: cfg.tint).opacity(cfg.tintOpacity)
+                if liquid {
+                    LinearGradient(gradient: Gradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)]),
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
+            }
+            .mask(label())
+            rim(Color.white.opacity(min(1, (dark ? 0.5 : 0.95) * cfg.highlight * (0.4 + cfg.border))),
+                dx: edgeWidth, dy: edgeWidth)
+            rim(Color.black.opacity(0.32 * cfg.border), dx: -edgeWidth, dy: -edgeWidth)
+        }
+    }
+}
+
+/// Optional glass box (only when "Also show a glass panel" is on).
 struct GlassBackground: View {
     let cfg: GlassConfig
 
@@ -150,18 +197,22 @@ struct GlassControls: View {
             }.pickerStyle(SegmentedPickerStyle())
 
             if cfg.isOn {
+                Text("The glass fills the letters and symbols.").font(.caption).foregroundColor(.secondary)
                 slider("Blur", bind(\.blur), 0...1)
                 HStack {
                     ColorPicker("Tint", selection: Binding(get: { Color(hex: cfg.tint) },
                                                            set: { v in var c = cfg; c.tint = v.hex; glass = c }))
                 }
-                slider("Tint amount", bind(\.tintOpacity), 0...0.8)
-                slider("Corners", bind(\.corner), 0...70)
+                slider("Tint amount", bind(\.tintOpacity), 0...0.9)
+                slider("Highlight", bind(\.highlight), 0...1)
                 slider("Edge", bind(\.border), 0...1)
-                slider("Padding", bind(\.padding), 0...80)
                 if cfg.style == .liquid {
-                    slider("Highlight", bind(\.highlight), 0...1)
-                    slider("Edge glow", bind(\.glow), 0...1)
+                    slider("Glow", bind(\.glow), 0...1)
+                }
+                Toggle("Also show a glass panel behind", isOn: bind(\.panel))
+                if cfg.panel {
+                    slider("Corners", bind(\.corner), 0...70)
+                    slider("Padding", bind(\.padding), 0...80)
                 }
                 Button("Reset to \(cfg.style.title) preset") { setStyle(cfg.style) }
             }
@@ -170,5 +221,52 @@ struct GlassControls: View {
 
     private func slider(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>) -> some View {
         HStack { Text(label).frame(width: 90, alignment: .leading); Slider(value: v, in: r) }
+    }
+}
+
+/// Makes a small blurred picture of the wallpaper frame that is on screen right now, cropped like the wallpaper
+/// is (aspect-fill). Mods paint their text with it so their glass text really shows the blurred wallpaper.
+final class BackdropRenderer {
+    static let shared = BackdropRenderer()
+    private let queue = DispatchQueue(label: "backdrop", qos: .utility)
+    private var gens: [URL: AVAssetImageGenerator] = [:]
+    private let ci = CIContext()
+
+    func render(url: URL, secs: Double, screen: CGSize, blur: Double, done: @escaping (String?) -> Void) {
+        queue.async { [weak self] in
+            let result = self?.make(url: url, secs: secs, screen: screen, blur: blur)
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+
+    private func make(url: URL, secs: Double, screen: CGSize, blur: Double) -> String? {
+        guard screen.width > 0, screen.height > 0 else { return nil }
+        let gen: AVAssetImageGenerator
+        if let g = gens[url] { gen = g } else {
+            let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            g.appliesPreferredTrackTransform = true
+            g.maximumSize = CGSize(width: 480, height: 480)
+            g.requestedTimeToleranceBefore = CMTime(seconds: 0.2, preferredTimescale: 600)
+            g.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+            gens = [url: g]
+            gen = g
+        }
+        let dur = gen.asset.duration.seconds
+        let t = dur.isFinite && dur > 0 ? min(secs, max(0, dur - 0.05)) : secs
+        guard let cg = try? gen.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil) else { return nil }
+        var img = CIImage(cgImage: cg)
+        let ar = screen.width / screen.height
+        let w = img.extent.width, h = img.extent.height
+        var crop = img.extent
+        if w / h > ar { let nw = h * ar; crop = CGRect(x: (w - nw) / 2, y: 0, width: nw, height: h) }
+        else { let nh = w / ar; crop = CGRect(x: 0, y: (h - nh) / 2, width: w, height: nh) }
+        img = img.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        let blurred = img.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5 + 9.0 * blur])
+            .cropped(to: img.extent)
+        guard let out = ci.createCGImage(blurred, from: blurred.extent),
+              let data = NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.6])
+        else { return nil }
+        return "data:image/jpeg;base64," + data.base64EncodedString()
     }
 }

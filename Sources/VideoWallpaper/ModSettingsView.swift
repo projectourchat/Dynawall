@@ -145,11 +145,7 @@ struct ModInstanceEditor: View {
                     }
                 }
             }
-            if inst.fill == true {
-                Text("Glass is not available while the mod fills the screen.").font(.caption).foregroundColor(.secondary)
-            } else {
-                GlassControls(glass: $inst.glass, defaultPadding: 0)
-            }
+            GlassControls(glass: $inst.glass, defaultPadding: 0)
             if let opts = mod?.manifest.options, !opts.isEmpty {
                 Text("Options").font(.subheadline).padding(.top, 4)
                 ForEach(opts) { OptionControl(opt: $0, values: $inst.options) }

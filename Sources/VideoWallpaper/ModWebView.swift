@@ -33,8 +33,66 @@ enum ModAPI {
         _setGlass(g) {
           this.glass = g;
           const r = document.documentElement; if (!r) return;
-          if (g) { r.style.setProperty('--vw-radius', g.corner + 'px'); r.style.setProperty('--vw-glass', g.style); }
-          else { r.style.removeProperty('--vw-radius'); r.style.removeProperty('--vw-glass'); }
+          const s = r.style;
+          if (g) {
+            const h = (g.tint || '#FFFFFF').replace('#', '');
+            const n = parseInt(h, 16) || 0xFFFFFF;
+            s.setProperty('--vw-radius', g.corner + 'px');
+            s.setProperty('--vw-glass', g.style);
+            s.setProperty('--vw-tint', 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + g.tintOpacity + ')');
+            s.setProperty('--vw-rim', 'rgba(255,255,255,' + Math.min(1, (g.style === 'frosted' ? 0.5 : 0.95) * g.highlight * (0.4 + g.border)) + ')');
+            s.setProperty('--vw-edge', 'rgba(0,0,0,' + (0.32 * g.border) + ')');
+            s.setProperty('--vw-sheen', g.style === 'liquid'
+              ? 'linear-gradient(135deg, rgba(255,255,255,0.55), rgba(255,255,255,0.08))'
+              : 'linear-gradient(transparent, transparent)');
+          } else {
+            ['--vw-radius','--vw-glass','--vw-tint','--vw-rim','--vw-edge','--vw-sheen','--vw-backdrop','--vw-bd-size','--vw-bd-pos']
+              .forEach(k => s.removeProperty(k));
+          }
+          this._glassText(!!g);
+        },
+        _setBackdrop(url, r) {
+          const s = document.documentElement && document.documentElement.style; if (!s) return;
+          s.setProperty('--vw-backdrop', 'url(' + url + ')');
+          s.setProperty('--vw-bd-size', r.sw + 'px ' + r.sh + 'px');
+          s.setProperty('--vw-bd-pos', (-r.x) + 'px ' + (-r.y) + 'px');
+        },
+        _glassText(on) {
+          const ID = 'vw-glass-style';
+          const old = document.getElementById(ID);
+          if (!on) {
+            if (old) old.remove();
+            if (this._obs) { this._obs.disconnect(); this._obs = null; }
+            document.querySelectorAll('.vw-glass-text').forEach(e => e.classList.remove('vw-glass-text'));
+            return;
+          }
+          if (!old) {
+            const st = document.createElement('style'); st.id = ID;
+            st.textContent = '.vw-glass-text{color:transparent !important;-webkit-text-fill-color:transparent !important;' +
+              'background-image:linear-gradient(var(--vw-tint),var(--vw-tint)),var(--vw-sheen),var(--vw-backdrop,linear-gradient(rgba(128,128,128,.5),rgba(128,128,128,.5)));' +
+              'background-size:100% 100%,100% 100%,var(--vw-bd-size,100% 100%);' +
+              'background-position:0 0,0 0,var(--vw-bd-pos,0 0);' +
+              'background-attachment:scroll,scroll,fixed;background-repeat:no-repeat;' +
+              '-webkit-background-clip:text;background-clip:text;text-shadow:none !important;' +
+              'filter:drop-shadow(-0.8px -0.9px 0 var(--vw-rim)) drop-shadow(0.8px 1px 0 var(--vw-edge));}';
+            document.documentElement.appendChild(st);
+          }
+          const skip = {SCRIPT:1, STYLE:1, TITLE:1, HEAD:1, META:1, CANVAS:1};
+          const mark = el => {
+            if (!el || el.nodeType !== 1 || skip[el.tagName] || el.classList.contains('vw-glass-text')) return;
+            for (const n of el.childNodes) if (n.nodeType === 3 && n.nodeValue.trim()) { el.classList.add('vw-glass-text'); return; }
+          };
+          const markAll = root => { mark(root); root.querySelectorAll && root.querySelectorAll('*').forEach(mark); };
+          markAll(document.body || document.documentElement);
+          if (!this._obs) {
+            this._obs = new MutationObserver(ms => {
+              for (const m of ms) {
+                if (m.type === 'characterData') mark(m.target.parentElement);
+                else { m.addedNodes.forEach(n => n.nodeType === 1 ? markAll(n) : mark(n.parentElement)); mark(m.target); }
+              }
+            });
+            this._obs.observe(document.documentElement, {childList: true, subtree: true, characterData: true});
+          }
         },
         _fontCSS(css) {
           if (!css) return;
@@ -66,6 +124,8 @@ enum ModAPI {
 struct ModWebView: NSViewRepresentable {
     let mod: InstalledMod
     let instance: ModInstance
+    var origin: CGPoint = .zero          // top-left of the mod on the screen
+    var screenSize: CGSize = .zero
 
     private func optionsJSON() -> String {
         var d: [String: Any] = [:]
@@ -127,6 +187,9 @@ struct ModWebView: NSViewRepresentable {
             context.coordinator.lastOptions = now
             web.evaluateJavaScript("window.vw && vw._setOptions(\(now))")
         }
+        context.coordinator.glass = instance.glass.flatMap { $0.isOn ? $0 : nil }
+        context.coordinator.origin = origin
+        context.coordinator.screen = screenSize
         let g = glassJSON()
         if g != context.coordinator.lastGlass {
             context.coordinator.lastGlass = g
@@ -144,10 +207,34 @@ struct ModWebView: NSViewRepresentable {
         var lastOptions = ""
         var lastGlass = ""
         var lastFonts = ""
+        var glass: GlassConfig?
+        var origin = CGPoint.zero
+        var screen = CGSize.zero
+        private var feeding = false
+        private var feedTimer: Timer?
+
+        deinit { feedTimer?.invalidate() }
+
+        /// Twice a second, sends the mod a blurred picture of the wallpaper behind it so glass text can show it.
+        private func feed() {
+            guard let g = glass, !feeding, screen.width > 0, !SystemMonitor.shared.paused,
+                  let web = web, let win = web.window as? WallpaperWindow, let url = win.back.currentURL else { return }
+            feeding = true
+            let sz = screen, o = origin
+            BackdropRenderer.shared.render(url: url, secs: win.back.currentSeconds, screen: sz, blur: g.blur) { [weak self] data in
+                self?.feeding = false
+                guard let data = data, let web = self?.web else { return }
+                let r = ModAPI.json(["sw": Double(sz.width), "sh": Double(sz.height), "x": Double(o.x), "y": Double(o.y)])
+                web.evaluateJavaScript("window.vw && vw._setBackdrop(\(ModAPI.json([data]))[0], \(r))")
+            }
+        }
         private var bag = Set<AnyCancellable>()
 
         func attach(_ w: WKWebView) {
             web = w
+            let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.feed() }
+            RunLoop.main.add(t, forMode: .common)
+            feedTimer = t
             let m = SystemMonitor.shared
             Publishers.CombineLatest3(m.$stats, m.$paused, NowPlayingMonitor.shared.$media)
                 .sink { [weak self] stats, paused, media in
@@ -179,11 +266,18 @@ struct ModLayerView: View {
                 ForEach(store.mods.filter { $0.enabled && $0.layer == layer }) { inst in
                     if let mod = library.mod(inst.modID) {
                         let g = inst.fill == true ? nil : inst.glass.flatMap { $0.isOn ? $0 : nil }
+                        let panel = g.flatMap { $0.panel ? $0 : nil }
+                        let w = inst.fill == true ? geo.size.width : CGFloat(inst.w)
+                        let h = inst.fill == true ? geo.size.height : CGFloat(inst.h)
+                        let cx = inst.fill == true ? geo.size.width / 2 : geo.size.width * CGFloat(inst.x)
+                        let cy = inst.fill == true ? geo.size.height / 2 : geo.size.height * CGFloat(inst.y)
                         ZStack {
-                            if let g = g { GlassBackground(cfg: g) }
-                            ModWebView(mod: mod, instance: inst)
-                                .padding(g.map { CGFloat($0.padding) } ?? 0)
-                                .clipShape(RoundedRectangle(cornerRadius: g.map { CGFloat($0.corner) } ?? 0, style: .continuous))
+                            if let p = panel { GlassBackground(cfg: p) }
+                            ModWebView(mod: mod, instance: inst,
+                                       origin: CGPoint(x: cx - w / 2 + CGFloat(panel?.padding ?? 0), y: cy - h / 2 + CGFloat(panel?.padding ?? 0)),
+                                       screenSize: geo.size)
+                                .padding(panel.map { CGFloat($0.padding) } ?? 0)
+                                .clipShape(RoundedRectangle(cornerRadius: panel.map { CGFloat($0.corner) } ?? 0, style: .continuous))
                         }
                             .frame(width: inst.fill == true ? geo.size.width : CGFloat(inst.w),
                                    height: inst.fill == true ? geo.size.height : CGFloat(inst.h))
