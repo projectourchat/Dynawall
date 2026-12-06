@@ -1,0 +1,150 @@
+# Dynawall Mod SDK (.dymod, API v3)
+
+A **.dymod** is a zip file. Anyone can make one with a text editor, no Swift and no Xcode:
+drop it on **Settings > Mods** (or double-click it in Finder) and it works.
+
+```
+my.cool-clock/
+  manifest.json     what it is, its options, what it may access
+  scene.json        what to draw (declarative; optional if you have main.js)
+  main.js           logic (optional): reacts to music, timers, network…
+  anything else     images, fonts… referenced from the scene
+```
+
+Mods are drawn **natively** (SwiftUI/Canvas) so they use the system glass and almost no CPU. JavaScript runs in an
+isolated engine: no DOM, no file access, no network unless the manifest asks for it and the user agrees.
+
+## 5-minute start
+
+```bash
+python3 sdk/dymod new yourname.hello --template player   # templates: clock, player, lyrics, spectrum
+python3 sdk/dymod link yourname.hello                    # shows up in Dynawall, edits apply live
+# Dynawall > Settings > Developer > turn on Developer mode, then add the mod in Settings > Mods
+python3 sdk/dymod pack yourname.hello                    # -> yourname.hello.dymod, send it to anyone
+```
+No terminal? **Settings > Developer** can create (from a template), link and reload mods, and shows the console.
+
+## manifest.json
+
+```json
+{
+  "id": "yourname.hello", "name": "Hello", "author": "you", "version": "1.0",
+  "kind": "scene", "api": 3,
+  "width": 380, "height": 130,
+  "tick": 4,
+  "permissions": ["audio"],
+  "glass": "frosted",
+  "options": [
+    { "id": "accent", "label": "Accent", "type": "color", "default": "#FFFFFF" },
+    { "id": "size",   "label": "Size",   "type": "number", "default": 20, "min": 8, "max": 80 },
+    { "id": "mode",   "label": "Mode",   "type": "choice", "default": "a", "choices": ["a|Mode A", "b|Mode B"] }
+  ]
+}
+```
+| key | meaning |
+|---|---|
+| `kind` | must be `"scene"` |
+| `api` | minimum runtime level needed (current **3**); older Dynawall refuses newer mods politely |
+| `width`/`height`, `fill` | default size; `fill: true` = whole screen |
+| `tick` | updates per second: `1` default (clocks), `4` timelines, `30` animation, `0` = only when data changes. Capped by Settings > Performance. Ticks stop automatically while the wallpaper is hidden |
+| `scene` / `script` | file names, default `scene.json` / `main.js` |
+| `options` | settings UI is generated for you. Types: `color number bool text choice font`; also `showIf`, `section` |
+| `permissions` | see below |
+| `glass` | default glass look (`frosted`, `bright`, `liquid`, or an object) |
+
+### Permissions
+| permission | allows | asks user on import |
+|---|---|---|
+| `audio` | `dy.audio` (live spectrum; needs an audio source in Settings > Audio) | no |
+| `systemMetrics` | `dy.system` (cpu, memory, battery, trash) | no |
+| `network` | `dy.http` | yes |
+| `media.control` | `dy.player` (play, pause, next, seek) | yes |
+| `lyrics.write` | change lyrics / timing for every mod | yes |
+| `bus` | message other mods | yes |
+
+Reading media and lyrics (`dy.media`, `dy.lyric`) needs no permission.
+
+## scene.json
+
+A tree of nodes. Any string starting with **`=`** is a JavaScript expression evaluated against `dy`:
+
+```json
+{ "type": "text", "text": "=media?.title ?? 'Nothing playing'", "size": "=options.size", "color": "=options.accent" }
+```
+Inside expressions `media`, `lyric`, `options`, `audio`, `time`, `size`, `vars`… are `dy.*` directly, plus the helpers
+`fmt(date, "HH:mm")`, `fmtTime(seconds)`, `clamp`, `lerp`, `map`, `hsl`, `rgba`, `mix`, `pad2`.
+`media` is `null` when nothing plays — use `media?.title`. A failing expression just leaves that key unset and logs to the console.
+
+**Structure keys (any node):** `"when": "=expr"` (node is skipped when falsy).
+**Loops:** `{ "type": "for", "in": "=list or a number", "as": "item", "index": "i", "children": [ … ] }` expands to its children once per item (max 512).
+
+### Node types
+| type | keys |
+|---|---|
+| `stack` / `hstack` / `vstack` / `zstack` | `spacing`, `align` (`start center end`; zstack also `topLeading`…), `dir` (`h v z`, for `stack`), `children` |
+| `text` | `text size color weight glassText` (`thin … black`) `design` (`rounded serif mono`) `font` (imported family) `digits` `textAlign` `lines` `minScale` `tracking` |
+| `image` | `src` (a file in the mod, or `=media?.artwork`), `fit` (`fill`/`fit`), `tint`, `placeholder` |
+| `shape` | `shape` (`rect circle ellipse capsule`), `fill`, `gradient` ([colors]) + `angle`, `stroke`, `lineWidth`, `radius` |
+| `bars` | `values` (0…1 list), `color gap radius minHeight`, `mode` (`bottom`/`center`) — the efficient audio visualizer |
+| `progress` | `value` 0…1, `color track thickness`, `style` (`line`/`wave`), `amplitude wavelength phase` |
+| `canvas` | `ops` list (below), `unit` (`px`/`norm`) — free drawing |
+| `spacer` | pushes siblings apart |
+
+**Style keys (any node):** `w h fillW fillH pad padX padY bg radius glass opacity rotate scale x y blur shadow shadowBlur`.
+`glass` draws a system glass panel behind the node (see **Glass** below).
+
+**Canvas ops:** `rect{x,y,w,h,r,fill,stroke,lw,a}`, `circle{x,y,r,…}`, `line{x1,y1,x2,y2,stroke,lw}`, `poly{points:[[x,y]…],closed,fill,stroke,lw}`, `text{x,y,text,size,color,weight,align}` (max 4000 ops).
+
+## main.js
+
+Global `dy` (typings: `sdk/dy.d.ts`; add `// @ts-check` for autocomplete). Set `dy.render` to build the scene in code, or just
+react to events and let `scene.json` draw (use `dy.set("key", v)` → `vars.key` in expressions).
+
+```js
+dy.render = () => ({ type: "text", text: dy.lyric?.text ?? dy.lyricPlaceholder, size: 30 });
+dy.on("track", m => console.log("now playing", m.title));
+setInterval(() => dy.set("n", (dy.vars.n || 0) + 1), 1000);
+```
+
+### Data
+`dy.options` · `dy.size` · `dy.time` · `dy.paused` · `dy.media` `{title artist album playing position duration progress rate artwork color trackID …}`
+(`position` is live, extrapolated each tick) · `dy.lyric` `{text prev next index progress start end synced}` · `dy.lyrics` · `dy.lyricsState` · `dy.lyricPlaceholder` ·
+`dy.audio` `{bands[64] level bass mid treble}` (permission `audio`) · `dy.system` (permission `systemMetrics`).
+
+### Events (`dy.on(name, fn)` → returns an unsubscribe function)
+`ready` · `tick` · `media` · `track` · `play` · `pause` · `seek` · `lyrics` · `lyricsState` · `line` · `options` · `paused`.
+Filters change what **your** mod sees: `dy.filter("position" | "media" | "lyric" | "lyrics", (v, media) => newV)`.
+
+### Utilities
+`dy.storage.get/set/remove/all/clear` (saved per mod, survives restarts) · `setTimeout/setInterval/clear*` ·
+`dy.http.get/post` (promises; permission `network`) · `dy.player.*` (permission `media.control`) ·
+`dy.bus.publish/subscribe` (permission `bus`, 64 KB JSON messages) · `console.log/warn/error` → Settings > Developer.
+
+### Ports (same as the old API, now in scene mods)
+`dy.ports.media` (`setLocalOffset`, `override`), `dy.ports.lyrics` (`lineAt`, `parseLRC`, `provide`, `setOffset`, `clear`, `retry`, `registerProvider`), `dy.ports.bus`.
+Without `lyrics.write`, `provide()` only changes your own mod.
+
+## Glass
+Community mods use exactly the same frosted-glass pipeline as Dynawall's own widgets: a system backdrop view (`NSVisualEffectView`),
+so WindowServer does the downsampling and blur once, shared and cached, instead of every mod blurring on its own. Mods cannot
+draw their own glass; `blur` only softens a node (max 24) and is not a glass effect.
+
+* `"glass": true` on any node: glass panel behind it. `"glassText": true` on a `text` node: the **letters** are filled with glass
+  (bevel rims included; `color` is ignored).
+* `true` follows the glass look the **user** picked for the mod in Settings > Mods (style, tint, strength, corner…). If they set glass to Off, no glass is drawn.
+* A style name (`"frosted"`, `"bright"`, `"liquid"`) forces the author's look for that node.
+* Set `"glass": "liquid"` in manifest.json so a freshly added mod starts with glass on.
+* Budget: at most 12 glass nodes per mod (each is a real system view); extra ones draw plain. Prefer one panel over many.
+
+## Efficiency rules (why mods stay cheap)
+* JavaScript runs on its own thread per mod: a slow or stuck mod can never freeze the wallpaper.
+* Data is pushed only when it changes; `tick` decides how often the script runs. Pick the lowest that looks right.
+* The scene is only redrawn when the tree actually changed. Prefer `bars`/`progress`/`canvas` over hundreds of nodes.
+* Keep `values`/`ops` small; ease values in JS between frames instead of raising `tick`.
+
+## Sharing
+`dymod pack` writes `<id>.dymod`. Importing validates the manifest, strips symlinks, caps size (5000 files / 200 MB) and asks about permissions.
+Re-importing the same `id` updates the mod in place. Old HTML/WKWebView mods (`vwmod`) are not rendered any more and are refused with an explanation.
+
+## Not (yet) in scene mods
+The 3D X/Y rotation controls apply to native mods; scene nodes have `rotate` (in-plane). Glass cannot fill `bars`, `canvas` or `shape` yet.

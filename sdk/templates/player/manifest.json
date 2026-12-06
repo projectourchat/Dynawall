@@ -1,0 +1,16 @@
+{
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "author": "you",
+  "version": "1.0",
+  "kind": "scene",
+  "api": 3,
+  "width": 380,
+  "height": 130,
+  "tick": 4,
+  "glass": "frosted",
+  "options": [
+    { "id": "accent", "label": "Accent", "type": "color", "default": "#FFFFFF" },
+    { "id": "wave", "label": "Wavy timeline", "type": "bool", "default": false }
+  ]
+}

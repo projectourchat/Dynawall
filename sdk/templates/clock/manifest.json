@@ -1,0 +1,17 @@
+{
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "author": "you",
+  "version": "1.0",
+  "kind": "scene",
+  "api": 3,
+  "width": 360,
+  "height": 130,
+  "tick": 1,
+  "glass": "liquid",
+  "options": [
+    { "id": "format", "label": "Time format", "type": "choice", "default": "HH:mm", "choices": ["HH:mm|24-hour", "h:mm|12-hour", "HH:mm:ss|24-hour with seconds"] },
+    { "id": "size", "label": "Size", "type": "number", "default": 72, "min": 24, "max": 160 },
+    { "id": "color", "label": "Color", "type": "color", "default": "#FFFFFF" }
+  ]
+}

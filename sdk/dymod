@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""dymod — command line tools for Dynawall mods (.dymod).
+
+  dymod new <id> [--template clock|player|lyrics|spectrum] [--dir DIR]   create a starter mod
+  dymod check <folder>                                                   validate a mod
+  dymod pack <folder> [-o file.dymod]                                    check + build the .dymod to share
+  dymod link <folder>                                                    install a folder live (edits apply at once)
+  dymod unlink <id>                                                      remove the link
+
+Needs only Python 3 (ships with the Xcode command line tools). `node` is used for a JavaScript syntax check if present.
+"""
+import json, os, re, shutil, subprocess, sys, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODS = os.environ.get("DYNAWALL_MODS") or os.path.expanduser("~/Library/Application Support/Dynawall/Mods")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+PERMS = {"audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus"}
+OPT_TYPES = {"color", "number", "bool", "text", "choice", "font"}
+NODE_TYPES = {"stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "spacer", "for"}
+API_LEVEL = 3
+
+
+def fail(msg):
+    print("error: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def walk_nodes(node, path, problems):
+    if not isinstance(node, dict):
+        problems.append(f"{path}: a node must be an object")
+        return
+    t = node.get("type", "stack")
+    if t not in NODE_TYPES:
+        problems.append(f"{path}: unknown node type '{t}' (known: {', '.join(sorted(NODE_TYPES))})")
+    if t == "for" and "in" not in node:
+        problems.append(f"{path}: a 'for' node needs an 'in'")
+    for i, c in enumerate(node.get("children") or []):
+        walk_nodes(c, f"{path}.children[{i}]", problems)
+
+
+def check(folder, quiet=False):
+    problems, warnings = [], []
+    mf = os.path.join(folder, "manifest.json")
+    if not os.path.isfile(mf):
+        fail(f"{folder} has no manifest.json")
+    try:
+        m = json.load(open(mf, encoding="utf-8"))
+    except Exception as e:
+        fail(f"manifest.json is not valid JSON: {e}")
+    if not ID_RE.match(str(m.get("id", ""))):
+        problems.append("id must be letters, digits, . _ - (max 64), e.g. yourname.cool-clock")
+    if not m.get("name"):
+        problems.append("name is missing")
+    if m.get("kind") != "scene":
+        problems.append('"kind" must be "scene"')
+    if isinstance(m.get("api"), int) and m["api"] > API_LEVEL:
+        problems.append(f"api {m['api']} is newer than this SDK ({API_LEVEL})")
+    for p in m.get("permissions", []):
+        if p not in PERMS:
+            warnings.append(f"unknown permission '{p}' (known: {', '.join(sorted(PERMS))})")
+    for i, o in enumerate(m.get("options", [])):
+        if "id" not in o or o.get("type") not in OPT_TYPES:
+            problems.append(f"options[{i}] needs an id and a type in {sorted(OPT_TYPES)}")
+        if o.get("type") == "choice" and not o.get("choices"):
+            problems.append(f"options[{i}] is a choice without 'choices'")
+    scene = m.get("scene", "scene.json")
+    script = m.get("script", "main.js")
+    has_scene = os.path.isfile(os.path.join(folder, scene))
+    has_script = os.path.isfile(os.path.join(folder, script))
+    if not (has_scene or has_script):
+        problems.append(f"needs {scene} or {script}")
+    if has_scene:
+        try:
+            walk_nodes(json.load(open(os.path.join(folder, scene), encoding="utf-8")), "scene", problems)
+        except Exception as e:
+            problems.append(f"{scene} is not valid JSON: {e}")
+    if has_script and shutil.which("node"):
+        r = subprocess.run(["node", "--check", os.path.join(folder, script)], capture_output=True, text=True)
+        if r.returncode != 0:
+            problems.append(f"{script} has a syntax error:\n" + r.stderr.strip())
+    if "network" in m.get("permissions", []) or "bus" in m.get("permissions", []) or "media.control" in m.get("permissions", []) or "lyrics.write" in m.get("permissions", []):
+        warnings.append("this mod asks the user for permission on import: keep permissions to what it really needs")
+    if not quiet:
+        for w in warnings:
+            print("warning: " + w)
+    if problems:
+        for p in problems:
+            print("error: " + p, file=sys.stderr)
+        sys.exit(1)
+    if not quiet:
+        print(f"ok: {m['name']} ({m['id']}) v{m.get('version', '1')}")
+    return m
+
+
+def cmd_new(args):
+    template, dest = "clock", os.getcwd()
+    rest = []
+    it = iter(args)
+    for a in it:
+        if a == "--template": template = next(it, "")
+        elif a == "--dir": dest = next(it, "")
+        else: rest.append(a)
+    if len(rest) != 1: fail("usage: dymod new <id> [--template name] [--dir DIR]")
+    mod_id = rest[0]
+    if not ID_RE.match(mod_id): fail("id must be letters, digits, . _ - (max 64)")
+    src = os.path.join(HERE, "templates", template)
+    if not os.path.isdir(src): fail("unknown template; choose one of: " + ", ".join(sorted(os.listdir(os.path.join(HERE, "templates")))))
+    out = os.path.join(dest, mod_id)
+    if os.path.exists(out): fail(f"{out} already exists")
+    os.makedirs(out)
+    name = mod_id.split(".")[-1].replace("-", " ").title()
+    for f in os.listdir(src):
+        text = open(os.path.join(src, f), encoding="utf-8").read().replace("{{id}}", mod_id).replace("{{name}}", name)
+        open(os.path.join(out, f), "w", encoding="utf-8").write(text)
+    shutil.copy(os.path.join(HERE, "dy.d.ts"), out)
+    open(os.path.join(out, "jsconfig.json"), "w").write('{"compilerOptions":{"checkJs":true,"target":"ES2020","lib":["ES2020"],"noEmit":true},"include":["*.js","dy.d.ts"]}\n')
+    print(f"created {out}\nnext:  dymod link {out}    (live edit)   |   dymod pack {out}    (share)")
+
+
+def cmd_pack(args):
+    out = None
+    if "-o" in args:
+        i = args.index("-o"); out = args[i + 1]; args = args[:i] + args[i + 2:]
+    if len(args) != 1: fail("usage: dymod pack <folder> [-o file.dymod]")
+    folder = os.path.abspath(args[0])
+    m = check(folder)
+    out = out or os.path.join(os.getcwd(), m["id"] + ".dymod")
+    skip_names = {".DS_Store", "jsconfig.json", "dy.d.ts"}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__MACOSX" and d != "node_modules")
+            for f in sorted(files):
+                if f in skip_names or f.startswith(".") or f.endswith(".dymod"):
+                    continue
+                p = os.path.join(root, f)
+                if os.path.islink(p):
+                    continue
+                z.write(p, os.path.relpath(p, folder))
+    print(f"packed {out} ({os.path.getsize(out) // 1024 + 1} KB). Share it: drop it on Dynawall's Mods tab to install.")
+
+
+def cmd_link(args):
+    if len(args) != 1: fail("usage: dymod link <folder>")
+    folder = os.path.abspath(args[0])
+    m = check(folder, quiet=True)
+    os.makedirs(MODS, exist_ok=True)
+    dest = os.path.join(MODS, m["id"])
+    if os.path.islink(dest): os.remove(dest)
+    elif os.path.exists(dest): fail(f"{dest} exists and is not a link; delete the installed mod first")
+    os.symlink(folder, dest)
+    print(f"linked {folder} -> {dest}\nEnable Developer mode in Dynawall (Settings > Developer) and edits apply within a second.")
+
+
+def cmd_unlink(args):
+    if len(args) != 1: fail("usage: dymod unlink <id>")
+    dest = os.path.join(MODS, args[0])
+    if not os.path.islink(dest): fail(f"{dest} is not a link")
+    os.remove(dest); print("unlinked " + args[0])
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__); return
+    cmd, args = sys.argv[1], sys.argv[2:]
+    {"new": cmd_new, "check": lambda a: check(a[0]) if a else fail("usage: dymod check <folder>"),
+     "pack": cmd_pack, "link": cmd_link, "unlink": cmd_unlink}.get(cmd, lambda a: fail("unknown command; try: dymod help"))(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Dynawall mod manifest",
+  "type": "object",
+  "required": ["id", "name", "kind"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", "description": "Unique id, e.g. yourname.cool-clock" },
+    "name": { "type": "string" },
+    "author": { "type": "string" },
+    "version": { "type": "string" },
+    "description": { "type": "string" },
+    "kind": { "const": "scene", "description": "Scene mods are drawn natively from scene.json and/or main.js" },
+    "api": { "type": "integer", "minimum": 1, "description": "Runtime API level the mod needs (current: 3)" },
+    "scene": { "type": "string", "default": "scene.json" },
+    "script": { "type": "string", "default": "main.js" },
+    "width": { "type": "number" },
+    "height": { "type": "number" },
+    "fill": { "type": "boolean", "description": "Fill the whole screen by default" },
+    "tick": { "type": "number", "minimum": 0, "default": 1, "description": "Updates per second. 0 = only when data changes. Capped by Settings > Performance." },
+    "permissions": {
+      "type": "array", "uniqueItems": true,
+      "items": { "enum": ["audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus"] },
+      "description": "audio / systemMetrics: read live data. network: dy.http. media.control: dy.player. lyrics.write: change lyrics for every mod. bus: talk to other mods. Anything but audio/systemMetrics asks the user on import."
+    },
+    "glass": { "description": "Default glass look: a style name or an object", "oneOf": [{ "enum": ["frosted", "bright", "liquid"] }, { "type": "object" }] },
+    "fonts": { "type": "array", "items": { "type": "string" } },
+    "homepage": { "type": "string" },
+    "license": { "type": "string" },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object", "required": ["id", "type"],
+        "properties": {
+          "id": { "type": "string" }, "label": { "type": "string" },
+          "type": { "enum": ["color", "number", "bool", "text", "choice", "font"] },
+          "default": {}, "min": { "type": "number" }, "max": { "type": "number" },
+          "choices": { "type": "array", "items": { "type": "string" }, "description": "\"value\" or \"value|Label\"" },
+          "showIf": { "type": "string", "description": "key=value, a=1&b=2 (all), a=1|b=2 (any)" },
+          "section": { "type": "string" }
+        }
+      }
+    }
+  }
+}

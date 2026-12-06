@@ -96,8 +96,14 @@ struct ModLayerView: View {
                 isPaused: sys.paused
             )
             modType.makeView(context: ctx)
+        } else if let mod = library.mod(inst.modID), mod.isScene {
+            // .dymod scene mod: JSON scene + JavaScript, drawn natively (see ScriptedModHost / ModScene)
+            ScriptedModView(mod: mod, instanceID: inst.id, size: size,
+                            options: Dictionary(uniqueKeysWithValues: inst.options.map { ($0.key, $0.value.any) }),
+                            glass: inst.glass)
+                .id(inst.id.uuidString + "-" + String(mod.stamp))
         } else {
-            Text(inst.modID)
+            Text(library.mod(inst.modID) == nil ? "Missing mod: " + inst.modID : "Old HTML mod (not supported): " + inst.modID)
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

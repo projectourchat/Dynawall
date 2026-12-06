@@ -96,12 +96,23 @@ struct ModManifest: Codable {
     var fonts: [String]?          // font families the mod wants (the app offers to import missing ones)
     var glass: GlassConfig?       // optional default glass look, an object or just a style name
     var rotation: ModRotation?    // optional default rotation / room for rotation
+    // Scene mods (.dymod without Swift): "kind": "scene" draws scene.json and/or runs main.js. See docs/MOD_SDK.md.
+    var kind: String?             // "scene" for scene mods; nil for the built-in native mods
+    var scene: String?            // scene file, default "scene.json"
+    var script: String?           // JavaScript file, default "main.js"
+    var tick: Double?             // updates per second (default 1; 0 = only when data changes; capped by Settings > Performance)
+    var api: Int?                 // runtime API level the mod was written for
+    var homepage: String?
+    var license: String?
 }
 
 struct InstalledMod: Identifiable {
     let manifest: ModManifest
     let dir: URL
+    /// Changes whenever a file of the mod changes, so a running mod restarts after an update / live edit.
+    var stamp: Double = 0
     var id: String { manifest.id }
+    var isScene: Bool { manifest.kind == "scene" }
     var entryURL: URL { dir.appendingPathComponent(manifest.entry ?? "index.html") }
 }
 
@@ -162,9 +173,16 @@ final class ModLibrary: ObservableObject {
         let kids = (try? fm.contentsOfDirectory(at: modsDir, includingPropertiesForKeys: nil)) ?? []
         var found: [InstalledMod] = []
         for dir in kids {
-            guard let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
-                  let m = try? JSONDecoder().decode(ModManifest.self, from: data) else { continue }
-            found.append(InstalledMod(manifest: m, dir: dir))
+            let manifestFile = dir.appendingPathComponent("manifest.json")
+            guard fm.fileExists(atPath: manifestFile.path) else { continue }
+            let stamp = ModLibrary.stamp(of: dir)
+            guard let data = try? Data(contentsOf: manifestFile),
+                  let m = try? JSONDecoder().decode(ModManifest.self, from: data) else {
+                ModConsole.shared.log(dir.lastPathComponent, "error", "manifest.json is invalid")
+                if var old = mods.first(where: { $0.dir == dir }) { old.stamp = stamp; found.append(old) }   // keep the last good one while editing
+                continue
+            }
+            found.append(InstalledMod(manifest: m, dir: dir, stamp: stamp))
         }
         mods = found.sorted { $0.manifest.name.lowercased() < $1.manifest.name.lowercased() }
     }
@@ -202,6 +220,8 @@ final class ModLibrary: ObservableObject {
             if isDir.boolValue {
                 try fm.copyItem(at: src, to: root)
             } else {
+                let size = (try? fm.attributesOfItem(atPath: src.path)[.size] as? Int) ?? 0
+                if size > 100_000_000 { return .failure(.msg("The file is bigger than 100 MB")) }
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
                 p.arguments = ["-q", "-o", src.path, "-d", root.path]
@@ -224,10 +244,22 @@ final class ModLibrary: ObservableObject {
         guard m.id.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", options: .regularExpression) != nil else {
             return .failure(.msg("Invalid mod id (use letters, digits, . _ -)"))
         }
-        let entry = m.entry ?? "index.html"
-        guard !entry.contains(".."), !entry.hasPrefix("/"),
-              fm.fileExists(atPath: modRoot.appendingPathComponent(entry).path) else {
-            return .failure(.msg("Entry file '\(entry)' not found"))
+        if NativeModRegistry.shared.lookup(m.id) != nil {
+            return .failure(.msg("The id '\(m.id)' belongs to a built-in mod. Pick another id."))
+        }
+        guard m.kind == "scene" else {
+            return .failure(.msg("\"\(m.name)\" is an old HTML mod. Dynawall now draws mods natively, so it needs a scene (.dymod) version: add \"kind\": \"scene\" and a scene.json / main.js (see docs/MOD_SDK.md)."))
+        }
+        if let api = m.api, api > ModLibrary.apiLevel {
+            return .failure(.msg("\"\(m.name)\" needs a newer Dynawall (mod API \(api), this app has \(ModLibrary.apiLevel))."))
+        }
+        let sceneName = m.scene ?? "scene.json", scriptName = m.script ?? "main.js"
+        for n in [sceneName, scriptName] where n.contains("..") || n.hasPrefix("/") {
+            return .failure(.msg("Invalid file name '\(n)' in manifest.json"))
+        }
+        guard fm.fileExists(atPath: modRoot.appendingPathComponent(sceneName).path)
+                || fm.fileExists(atPath: modRoot.appendingPathComponent(scriptName).path) else {
+            return .failure(.msg("A scene mod needs \(sceneName) or \(scriptName)"))
         }
 
         // strip symlinks so a mod can't point outside its own folder
@@ -235,6 +267,22 @@ final class ModLibrary: ObservableObject {
             for case let u as URL in en {
                 if (try? u.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
                     try? fm.removeItem(at: u)
+                }
+            }
+        }
+
+        // a hostile archive must not fill the disk or reach outside its own folder
+        var total: Int64 = 0, count = 0
+        let rootPath = modRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        if let en = fm.enumerator(at: modRoot, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let u as URL in en {
+                count += 1
+                total += Int64((try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                if !u.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(rootPath) {
+                    return .failure(.msg("The mod contains files outside its own folder"))
+                }
+                if count > 5000 || total > 200_000_000 {
+                    return .failure(.msg("The mod is too large (limit: 5000 files, 200 MB)"))
                 }
             }
         }
@@ -273,6 +321,9 @@ final class ModLibrary: ObservableObject {
         }
 
         let dest = modsDir.appendingPathComponent(m.id)
+        if (try? fm.destinationOfSymbolicLink(atPath: dest.path)) != nil {
+            return .failure(.msg("\"\(m.name)\" is linked for development. Unlink it (Developer tab) before importing a packed copy."))
+        }
         do {
             try? fm.removeItem(at: dest)
             try fm.copyItem(at: modRoot, to: dest)

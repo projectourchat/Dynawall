@@ -1,0 +1,26 @@
+{
+  "type": "hstack",
+  "spacing": 14,
+  "glass": true,
+  "radius": 22,
+  "pad": 14,
+  "children": [
+    { "type": "image", "src": "=media?.artwork", "w": 84, "h": 84, "radius": 16, "placeholder": "#FFFFFF22" },
+    {
+      "type": "vstack", "align": "start", "spacing": 5,
+      "children": [
+        { "type": "text", "text": "=media?.title ?? 'Nothing playing'", "size": 17, "weight": "semibold", "lines": 1, "textAlign": "leading" },
+        { "type": "text", "text": "=media?.artist ?? ''", "size": 13, "opacity": 0.7, "lines": 1, "textAlign": "leading" },
+        { "type": "progress", "value": "=media?.progress ?? 0", "color": "=options.accent", "style": "=options.wave ? 'wave' : 'line'", "phase": "=time.getTime() / 400", "h": 14, "w": 220 },
+        {
+          "type": "hstack", "spacing": 0, "w": 220,
+          "children": [
+            { "type": "text", "text": "=fmtTime(media?.position ?? 0)", "size": 11, "digits": true, "opacity": 0.6 },
+            { "type": "spacer" },
+            { "type": "text", "text": "=fmtTime(media?.duration ?? 0)", "size": 11, "digits": true, "opacity": 0.6 }
+          ]
+        }
+      ]
+    }
+  ]
+}

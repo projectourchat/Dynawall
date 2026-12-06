@@ -1,0 +1,9 @@
+{
+  "type": "vstack",
+  "spacing": 8,
+  "children": [
+    { "type": "text", "text": "=lyric ? lyric.prev : ''", "size": "=options.size * 0.55", "color": "=options.color", "opacity": 0.45, "lines": 1, "when": "=options.context" },
+    { "type": "text", "text": "=lyric && lyric.synced && lyric.text ? lyric.text : lyricPlaceholder", "size": "=options.size", "weight": "bold", "color": "=options.color", "lines": 2, "minScale": 0.6 },
+    { "type": "text", "text": "=lyric ? lyric.next : ''", "size": "=options.size * 0.55", "color": "=options.color", "opacity": 0.45, "lines": 1, "when": "=options.context" }
+  ]
+}

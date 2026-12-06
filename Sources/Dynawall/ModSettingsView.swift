@@ -10,6 +10,7 @@ struct SettingsView: View {
             LayersSettingsView(store: store).tabItem { Text("Layers & Widgets") }
             PerformanceSettingsView(store: store).tabItem { Text("Performance") }
             ModsSettingsView(store: store).tabItem { Text("Mods") }
+            ModDevView().tabItem { Text("Developer") }
             FontsSettingsView().tabItem { Text("Fonts") }
             AudioSettingsView(store: store).tabItem { Text("Audio") }
             MediaSettingsView().tabItem { Text("Media") }
@@ -25,6 +26,8 @@ struct ModsSettingsView: View {
     @ObservedObject var library = ModLibrary.shared
     @State private var message = ""
     @State private var showMessage = false
+    @State private var dropTargeted = false
+    @ObservedObject private var console = ModConsole.shared
 
     var body: some View {
         ScrollView {
@@ -36,14 +39,31 @@ struct ModsSettingsView: View {
                             Button("Open mods folder") { NSWorkspace.shared.open(library.modsDir) }
                             Button("Reload") { library.reload() }
                         }
-                        Text("Drop a .dymod file (old .vwmod and .zip also work) or a folder anywhere on this tab.")
-                            .font(.caption).foregroundColor(.secondary)
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                                .foregroundColor(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.5))
+                            VStack(spacing: 4) {
+                                Image(systemName: "square.and.arrow.down.on.square").font(.system(size: 22))
+                                Text("Drop .dymod files here").font(.callout)
+                                Text("Or double-click a .dymod in Finder. A folder with a manifest.json works too.")
+                                    .font(.caption).foregroundColor(.secondary)
+                            }.padding(.vertical, 14)
+                        }
+                        .frame(maxWidth: .infinity)
                         ForEach(library.mods) { mod in
                             HStack {
                                 VStack(alignment: .leading) {
                                     Text(mod.manifest.name).bold()
-                                    Text("\(mod.manifest.author ?? "unknown") · v\(mod.manifest.version ?? "1")")
+                                    Text("\(mod.manifest.author ?? "unknown") · v\(mod.manifest.version ?? "1") · \(kindLabel(mod))")
                                         .font(.caption).foregroundColor(.secondary)
+                                    if let perms = mod.manifest.permissions, !perms.isEmpty {
+                                        Text("Uses: " + perms.joined(separator: ", "))
+                                            .font(.caption2).foregroundColor(.secondary)
+                                    }
+                                    if let n = console.errorCount[mod.id], n > 0 {
+                                        Text("\(n) error(s), see the Developer tab").font(.caption2).foregroundColor(.red)
+                                    }
                                 }
                                 Spacer()
                                 Button("Background") { add(mod, .background) }
@@ -71,40 +91,59 @@ struct ModsSettingsView: View {
                 }
             }.padding(20)
         }
-        .onDrop(of: ["public.file-url"], isTargeted: nil) { providers in
+        .onDrop(of: ["public.file-url"], isTargeted: $dropTargeted) { providers in
+            var urls: [URL] = []
+            let group = DispatchGroup()
             for p in providers {
+                group.enter()
                 p.loadItem(forTypeIdentifier: "public.file-url", options: nil) { item, _ in
                     var url: URL?
                     if let d = item as? Data { url = URL(dataRepresentation: d, relativeTo: nil) }
                     else if let u = item as? URL { url = u }
-                    if let u = url { DispatchQueue.main.async { importURL(u) } }
+                    DispatchQueue.main.async {
+                        if let u = url { urls.append(u) }
+                        group.leave()
+                    }
                 }
             }
+            group.notify(queue: .main) { importAll(urls) }
             return true
         }
         .alert(isPresented: $showMessage) { Alert(title: Text(message)) }
     }
 
+    private func kindLabel(_ m: InstalledMod) -> String {
+        if m.isScene { return "scene mod" }
+        if NativeModRegistry.shared.lookup(m.id) != nil { return "built-in" }
+        return "old HTML mod (not supported)"
+    }
+
     private func pick() {
         let p = NSOpenPanel()
         p.allowedFileTypes = ModLibrary.importExtensions
+        p.allowsMultipleSelection = true
         p.canChooseDirectories = true
         p.canChooseFiles = true
-        if p.runModal() == .OK, let u = p.url { importURL(u) }
+        if p.runModal() == .OK { importAll(p.urls) }
     }
 
-    private func importURL(_ u: URL) {
+    private func importAll(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var lines: [String] = []
+        for u in urls { lines.append(importOne(u)) }
+        message = lines.joined(separator: "\n")
+        showMessage = true
+    }
+
+    private func importOne(_ u: URL) -> String {
         if FontLibrary.exts.contains(u.pathExtension.lowercased()) {
             let r = FontLibrary.shared.importFonts(from: [u])
-            message = r.added.isEmpty ? "Could not import that font" : "Imported font: " + r.added.joined(separator: ", ")
-            showMessage = true
-            return
+            return r.added.isEmpty ? "Could not import that font" : "Imported font: " + r.added.joined(separator: ", ")
         }
         switch library.importMod(from: u) {
-        case .success(let m): message = "Imported \(m.name)"
-        case .failure(let e): message = e.localizedDescription
+        case .success(let m): return "Imported \(m.name)"
+        case .failure(let e): return e.localizedDescription
         }
-        showMessage = true
     }
 
     private func export(_ mod: InstalledMod) {

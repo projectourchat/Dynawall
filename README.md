@@ -9,7 +9,7 @@ By **Neoblizz7x**.
 Layer stack, bottom to top:
 1. Background video (looping, muted)
 2. Built-in widgets (clock, date, text)
-3. **Mods set to "Behind subject"** (HTML/JS, rendered in a transparent web view)
+3. **Mods set to "Behind subject"** (native built-ins and `.dymod` scene mods)
 4. Foreground video (with alpha) - the "subject" that gives the depth effect
 5. **Mods set to "In front of subject"**
 
@@ -42,6 +42,15 @@ Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 - **Smoother app, lighter glass.** Glass text and panels used a live blur (NSVisualEffectView), which WindowServer re-computes for every video frame; with several glass widgets this starves the rest of the UI. It now shows a blurred snapshot of the wallpaper that refreshes every few seconds (Settings > Performance, "Live blur" brings the old behaviour back). Settings writes are debounced, the font picker is built only when opened, imported-font CSS is cached, the audio FFT runs off the main thread, and now-playing polling is slower and no longer re-publishes the position every second.
 
 ## Mods
+**Make your own mod without Swift: `.dymod`.** A `.dymod` is a zip with `manifest.json` + `scene.json` (what to draw) and/or `main.js` (logic).
+Drop it on Settings > Mods or double-click it. Mods are drawn natively and run their JavaScript in an isolated engine.
+Start here: **[docs/MOD_SDK.md](docs/MOD_SDK.md)** · typings `sdk/dy.d.ts` · CLI `sdk/dymod` (`new`, `check`, `pack`, `link`) ·
+templates `sdk/templates/` (clock, player, lyrics, spectrum) · Settings > Developer (live reload, console, new-mod wizard).
+After editing `sdk/runtime`, `sdk/templates` or `sdk/dy.d.ts`, run `python3 scripts/embed_sdk.py` and `node sdk/tests/runtime.test.js`.
+
+> The HTML/`window.vw` API described further below is the **legacy** format: it is no longer rendered and legacy mods are refused on import.
+> The scene API (`dy`) keeps the same names for media, lyrics, audio, hooks, ports and bus.
+
 **Built-in mods:** Player Card, Neon Clock, Ports Inspector. In Settings > Mods the *Active mods* list shows one line per mod; the arrow on the right opens its properties.
 
 **Player Card** (timeline, time, lyrics and visualizer all work from the live position of the song):

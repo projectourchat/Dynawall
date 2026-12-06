@@ -17,5 +17,19 @@
     <key>NSAppleEventsUsageDescription</key><string>Dynawall reads what is playing in Music, Spotify and YouTube tabs in your browser, and can control playback, so mods can show a player card on your wallpaper.</string>
     <key>NSMicrophoneUsageDescription</key><string>Dynawall can listen to an input device (such as BlackHole) to make wallpapers react to audio.</string>
     <key>NSAudioCaptureUsageDescription</key><string>Dynawall analyses audio so wallpapers can react to music. Nothing is recorded.</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array><dict>
+        <key>UTTypeIdentifier</key><string>com.neoblizz7x.dynawall.dymod</string>
+        <key>UTTypeDescription</key><string>Dynawall Mod</string>
+        <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.archive</string></array>
+        <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>dymod</string></array></dict>
+    </dict></array>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict>
+        <key>CFBundleTypeName</key><string>Dynawall Mod</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>LSHandlerRank</key><string>Owner</string>
+        <key>LSItemContentTypes</key><array><string>com.neoblizz7x.dynawall.dymod</string></array>
+    </dict></array>
 </dict>
 </plist>

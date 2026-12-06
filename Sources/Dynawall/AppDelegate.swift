@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         FontLibrary.shared.reload()
         ModLibrary.shared.installBuiltins()
+        ModLibrary.shared.updateWatcher()
         controller = WallpaperController(store: .shared)
         AudioController.shared.start(store: .shared)
 
@@ -42,6 +43,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SetupManager.shared.refresh { pending in
                 if pending > 0 { self?.openSetup() }
             }
+        }
+    }
+
+    /// Double-clicking a .dymod in Finder (or dropping it on the app) imports it.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            var lines: [String] = []
+            for u in urls {
+                switch ModLibrary.shared.importMod(from: u) {
+                case .success(let m): lines.append("Imported \(m.name)")
+                case .failure(let e): lines.append(u.lastPathComponent + ": " + e.localizedDescription)
+                }
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert()
+            a.messageText = lines.joined(separator: "\n")
+            a.informativeText = "Add it to your wallpaper in Settings > Mods."
+            a.addButton(withTitle: "OK")
+            a.runModal()
+            self?.openSettings()
         }
     }
 

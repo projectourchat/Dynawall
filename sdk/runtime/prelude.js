@@ -1,0 +1,417 @@
+// Dynawall mod runtime (API v3). Runs inside JavaScriptCore, one context per mod instance.
+// The host (ScriptedModHost.swift) feeds it state and draws the scene tree it returns.
+// This file is embedded into the app by scripts/embed_sdk.py — edit it here, then re-run that script.
+(function (G) {
+  "use strict";
+  var N = G.__native;
+
+  // ---------- plumbing ----------
+  var handlers = {}, filters = {}, logged = {}, loggedCount = 0, timers = {}, timerSeq = 1;
+  var httpWait = {}, httpSeq = 1, busSubs = {}, store = {}, started = false, lastGood = "null";
+  var compiled = null, providers = [], providerTried = "", localOffset = 0, override = null;
+  var rawMedia = null, rawPosAt = 0, rawLyrics = null, lyricKey = "none";
+
+  function str(a) {
+    if (typeof a === "string") return a;
+    if (a instanceof Error) return a.stack || a.message;
+    try { return JSON.stringify(a); } catch (e) { return String(a); }
+  }
+  function log(level, args) {
+    var p = []; for (var i = 0; i < args.length; i++) p.push(str(args[i]));
+    N.log(level, p.join(" "));
+  }
+  function once(key, msg) {
+    if (logged[key]) return;
+    if (loggedCount++ > 200) { logged = {}; loggedCount = 0; }
+    logged[key] = 1; N.log("error", msg);
+  }
+  G.console = {
+    log: function () { log("info", arguments); }, info: function () { log("info", arguments); },
+    warn: function () { log("warn", arguments); }, error: function () { log("error", arguments); },
+    debug: function () { log("info", arguments); }
+  };
+
+  var dy = {
+    apiVersion: 3, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
+    media: null, lyrics: null, lyricsState: "off", lyricPlaceholder: "", lyric: null,
+    audio: null, system: {}, time: new Date(), paused: false, vars: {}
+  };
+  G.dy = dy;
+  function has(p) { return dy.permissions.indexOf(p) >= 0; }
+
+  // ---------- hooks ----------
+  function on(name, fn) {
+    if (typeof fn !== "function") return function () {};
+    (handlers[name] = handlers[name] || []).push(fn);
+    return function () { off(name, fn); };
+  }
+  function off(name, fn) {
+    var l = handlers[name]; if (!l) return;
+    var i = l.indexOf(fn); if (i >= 0) l.splice(i, 1);
+  }
+  function emit(name, data) {
+    var l = handlers[name]; if (!l) return;
+    l = l.slice();
+    for (var i = 0; i < l.length; i++) {
+      try { l[i](data); } catch (e) { once("h:" + name + ":" + e.message, "error in '" + name + "' handler: " + str(e)); }
+    }
+  }
+  function filter(name, fn) {
+    if (typeof fn !== "function") return function () {};
+    (filters[name] = filters[name] || []).push(fn);
+    return function () { var l = filters[name], i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); };
+  }
+  function applyFilter(name, v, extra) {
+    var l = filters[name]; if (!l) return v;
+    for (var i = 0; i < l.length; i++) {
+      try { var r = l[i](v, extra); if (r !== undefined) v = r; }
+      catch (e) { once("f:" + name + ":" + e.message, "error in '" + name + "' filter: " + str(e)); }
+    }
+    return v;
+  }
+  dy.on = on; dy.off = off; dy.emit = emit; dy.filter = filter;
+  dy.once = function (name, fn) { var o = on(name, function (d) { o(); fn(d); }); return o; };
+  dy.set = function (k, v) { dy.vars[k] = v; };
+  dy.requestRender = function () { N.requestRender(); };
+
+  // ---------- helpers usable in scene expressions ----------
+  var DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  var MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function p2(n) { n = Math.floor(Math.abs(n)); return n < 10 ? "0" + n : "" + n; }
+  dy.pad2 = p2;
+  dy.clamp = function (v, a, b) { return Math.min(b, Math.max(a, v)); };
+  dy.lerp = function (a, b, t) { return a + (b - a) * t; };
+  dy.map = function (v, a, b, c, d) { return b === a ? c : c + (d - c) * ((v - a) / (b - a)); };
+  dy.fmtTime = function (sec) {
+    sec = Math.max(0, Math.floor(+sec || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return h > 0 ? h + ":" + p2(m) + ":" + p2(s) : m + ":" + p2(s);
+  };
+  dy.fmt = function (d, f) {
+    d = d || dy.time; f = f == null ? "HH:mm" : String(f);
+    return f.replace(/'[^']*'|yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|h|mm|ss|a/g, function (t) {
+      switch (t) {
+        case "yyyy": return "" + d.getFullYear();
+        case "yy": return p2(d.getFullYear() % 100);
+        case "MMMM": return MONTHS[d.getMonth()];
+        case "MMM": return MONTHS[d.getMonth()].slice(0, 3);
+        case "MM": return p2(d.getMonth() + 1);
+        case "M": return "" + (d.getMonth() + 1);
+        case "dd": return p2(d.getDate());
+        case "d": return "" + d.getDate();
+        case "EEEE": return DAYS[d.getDay()];
+        case "EEE": return DAYS[d.getDay()].slice(0, 3);
+        case "HH": return p2(d.getHours());
+        case "H": return "" + d.getHours();
+        case "hh": return p2(d.getHours() % 12 || 12);
+        case "h": return "" + (d.getHours() % 12 || 12);
+        case "mm": return p2(d.getMinutes());
+        case "ss": return p2(d.getSeconds());
+        case "a": return d.getHours() < 12 ? "AM" : "PM";
+        default: return t.slice(1, -1);
+      }
+    });
+  };
+  function hex2(n) { n = Math.round(Math.min(255, Math.max(0, n))); return (n < 16 ? "0" : "") + n.toString(16); }
+  dy.rgba = function (r, g, b, a) { return "#" + hex2(r) + hex2(g) + hex2(b) + hex2((a == null ? 1 : a) * 255); };
+  dy.hsl = function (h, s, l, a) {
+    h = ((h % 360) + 360) % 360 / 360; s = Math.min(1, Math.max(0, s)); l = Math.min(1, Math.max(0, l));
+    function f(p, q, t) { if (t < 0) t += 1; if (t > 1) t -= 1; if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q; if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p; }
+    var q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+    return dy.rgba(f(p, q, h + 1 / 3) * 255, f(p, q, h) * 255, f(p, q, h - 1 / 3) * 255, a);
+  };
+  dy.mix = function (a, b, t) {
+    function parse(c) { c = String(c).replace("#", ""); if (c.length === 3) c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2]; if (c.length === 6) c += "ff"; var v = parseInt(c, 16) >>> 0; return [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255]; }
+    var x = parse(a), y = parse(b);
+    return dy.rgba(x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t, (x[3] + (y[3] - x[3]) * t) / 255);
+  };
+
+  // ---------- timers ----------
+  G.setTimeout = function (fn, ms) { var id = timerSeq++; timers[id] = { fn: fn, repeat: false }; N.setTimer(id, +ms || 0, false); return id; };
+  G.setInterval = function (fn, ms) { var id = timerSeq++; timers[id] = { fn: fn, repeat: true }; N.setTimer(id, +ms || 0, true); return id; };
+  G.clearTimeout = G.clearInterval = function (id) { if (timers[id]) { delete timers[id]; N.clearTimer(id); } };
+  G.__dyTimer = function (id) {
+    var t = timers[id]; if (!t) return;
+    if (!t.repeat) delete timers[id];
+    try { t.fn(); } catch (e) { once("t:" + e.message, "error in timer: " + str(e)); }
+  };
+
+  // ---------- storage (per mod, survives restarts) ----------
+  function save() { try { N.storageSave(JSON.stringify(store)); } catch (e) {} }
+  dy.storage = {
+    get: function (k, d) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : d; },
+    set: function (k, v) { store[k] = v; save(); },
+    remove: function (k) { delete store[k]; save(); },
+    all: function () { return JSON.parse(JSON.stringify(store)); },
+    clear: function () { store = {}; save(); }
+  };
+
+  // ---------- network (needs "network") ----------
+  function request(method, url, opts) {
+    opts = opts || {};
+    return new Promise(function (resolve, reject) {
+      var id = httpSeq++;
+      httpWait[id] = { resolve: resolve, reject: reject };
+      var body = opts.body == null ? "" : (typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body));
+      N.http(id, String(url), method, JSON.stringify(opts.headers || {}), body);
+    });
+  }
+  dy.http = {
+    request: request,
+    get: function (url, opts) { return request("GET", url, opts); },
+    post: function (url, body, opts) { opts = opts || {}; opts.body = body; return request("POST", url, opts); }
+  };
+  G.__dyHttp = function (id, status, text) {
+    var w = httpWait[id]; if (!w) return;
+    delete httpWait[id];
+    if (!status) { w.reject(new Error(text)); return; }
+    w.resolve({ ok: status >= 200 && status < 300, status: status, text: text, json: function () { return JSON.parse(text); } });
+  };
+
+  // ---------- player (needs "media.control") ----------
+  function player(cmd) {
+    return function (arg) {
+      if (!has("media.control")) { once("perm:player", "dy.player needs the 'media.control' permission in manifest.json"); return false; }
+      return !!N.player(cmd, arg === undefined ? NaN : +arg);
+    };
+  }
+  dy.player = { toggle: player("toggle"), play: player("play"), pause: player("pause"), next: player("next"), previous: player("previous"), seek: player("seek") };
+
+  // ---------- message bus (needs "bus") ----------
+  dy.bus = {
+    publish: function (topic, data) {
+      if (!has("bus")) { once("perm:bus", "dy.bus needs the 'bus' permission in manifest.json"); return false; }
+      var s = JSON.stringify(data === undefined ? null : data);
+      if (s.length > 65536) { once("bus:size", "dy.bus.publish: message is bigger than 64 KB"); return false; }
+      N.busPublish(String(topic), s); return true;
+    },
+    subscribe: function (topic, fn) {
+      if (!has("bus")) { once("perm:bus", "dy.bus needs the 'bus' permission in manifest.json"); return function () {}; }
+      topic = String(topic);
+      (busSubs[topic] = busSubs[topic] || []).push(fn);
+      return function () { var l = busSubs[topic], i = l ? l.indexOf(fn) : -1; if (i >= 0) l.splice(i, 1); };
+    }
+  };
+  G.__dyBus = function (topic, json, from) {
+    var data; try { data = JSON.parse(json); } catch (e) { return; }
+    var info = { topic: topic, from: from }, lists = [busSubs[topic], busSubs["*"]];
+    for (var k = 0; k < lists.length; k++) {
+      var l = lists[k]; if (!l) continue; l = l.slice();
+      for (var i = 0; i < l.length; i++) { try { l[i](data, info); } catch (e) { once("b:" + e.message, "error in bus handler: " + str(e)); } }
+    }
+  };
+
+  // ---------- media ----------
+  function posAt(m, now) {
+    if (!m) return 0;
+    var p = m.position || 0;
+    if (m.playing) p += Math.max(0, (now - (m.stamp || now)) / 1000) * (m.rate || 1);
+    if (m.duration > 0) p = Math.min(m.duration, p);
+    return Math.max(0, p);
+  }
+  function setMedia(m) {
+    var prev = rawMedia, now = Date.now();
+    rawMedia = m;
+    var changedTrack = (prev ? prev.trackID : null) !== (m ? m.trackID : null);
+    var changedPlay = !!(prev && prev.playing) !== !!(m && m.playing);
+    rebuildMedia();
+    if (started) {
+      if (changedTrack) { providerTried = ""; emit("track", dy.media); }
+      if (changedPlay && m) emit(m.playing ? "play" : "pause", dy.media);
+      if (!changedTrack && prev && m) {
+        var a = posAt(prev, now), b = posAt(m, now);
+        if (Math.abs(a - b) > 1.0) emit("seek", { from: a, to: b, media: dy.media });
+      }
+      emit("media", dy.media);
+    }
+  }
+  function rebuildMedia() {
+    if (!rawMedia) { dy.media = null; return; }
+    var o = {}, k; for (k in rawMedia) o[k] = rawMedia[k];
+    var p = applyFilter("position", posAt(rawMedia, Date.now()) + localOffset, o);
+    if (o.duration > 0) p = Math.min(o.duration, Math.max(0, p));
+    o.position = p; o.progress = o.duration > 0 ? p / o.duration : 0;
+    if (override) for (k in override) o[k] = override[k];
+    dy.media = applyFilter("media", o);
+  }
+
+  // ---------- lyrics ----------
+  var PH = { searching: "Searching lyrics…", none: "No lyrics found", instrumental: "♪ Instrumental ♪", plain: "These lyrics have no timing", ad: "Ad", idle: "♪", found: "♪", off: "" };
+  function parseLRC(text) {
+    var out = [], off = 0;
+    String(text).split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim(); if (!line) return;
+      var om = /^\[offset:\s*([+-]?\d+)\]$/i.exec(line);
+      if (om) { off = parseInt(om[1], 10) / 1000; return; }
+      var times = [], re = /\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]/g, m, last = 0;
+      while ((m = re.exec(line)) !== null) {
+        var frac = m[3] ? parseInt(m[3], 10) / Math.pow(10, m[3].length) : 0;
+        times.push(parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + frac); last = re.lastIndex;
+      }
+      if (!times.length) return;
+      var txt = line.slice(last).replace(/<\d+:\d+(?:[.:]\d+)?>/g, "").trim();
+      times.forEach(function (t) { out.push({ t: Math.max(0, t - off), text: txt }); });
+    });
+    out.sort(function (a, b) { return a.t - b.t; });
+    return out;
+  }
+  function normLyrics(x, source) {
+    var o = { trackID: dy.media ? dy.media.trackID : "", synced: false, instrumental: false, lines: [], plain: "", source: source || "mod", duration: 0, offset: dy.lyrics ? dy.lyrics.offset || 0 : 0 };
+    if (typeof x === "string") { var l = parseLRC(x); if (l.length) { o.lines = l; o.synced = true; } o.plain = l.length ? l.map(function (z) { return z.text; }).join("\n") : x; }
+    else if (Array.isArray(x)) { o.lines = x.map(function (z) { return { t: +z.t || 0, text: String(z.text || "") }; }); o.synced = o.lines.length > 0; o.plain = o.lines.map(function (z) { return z.text; }).join("\n"); }
+    else if (x && typeof x === "object") { for (var k in x) o[k] = x[k]; if (o.lines && o.lines.length && x.synced === undefined) o.synced = true; }
+    return o;
+  }
+  function provide(x, opts) {
+    var o = normLyrics(x, opts && opts.source);
+    rawLyrics = o; dy.lyrics = applyFilter("lyrics", o, dy.media); emit("lyrics", dy.lyrics);
+    if (has("lyrics.write")) { try { N.lyricsProvide(JSON.stringify(o)); } catch (e) {} }
+  }
+  function lineAt(t) {
+    var L = dy.lyrics; if (!L || !L.synced || !L.lines.length) return { index: -1, t: 0, text: "" };
+    var lo = 0, hi = L.lines.length - 1, idx = -1;
+    while (lo <= hi) { var mid = (lo + hi) >> 1; if (L.lines[mid].t <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
+    return idx < 0 ? { index: -1, t: 0, text: "" } : { index: idx, t: L.lines[idx].t, text: L.lines[idx].text };
+  }
+  function updateLyric() {
+    var L = dy.lyrics, m = dy.media, out = null;
+    if (L && m && L.synced && L.lines.length) {
+      var p = m.position + (L.offset || 0), lo = 0, hi = L.lines.length - 1, idx = -1;
+      while (lo <= hi) { var mid = (lo + hi) >> 1; if (L.lines[mid].t <= p) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
+      var cur = idx >= 0 ? L.lines[idx] : null, nxt = L.lines[idx + 1] || null;
+      var start = cur ? cur.t : 0, end = nxt ? nxt.t : (m.duration || start + 5);
+      out = { synced: true, index: idx, text: cur ? cur.text : "", prev: idx > 0 ? L.lines[idx - 1].text : "", next: nxt ? nxt.text : "",
+              start: start, end: end, progress: cur ? Math.min(1, Math.max(0, (p - start) / Math.max(0.001, end - start))) : 0 };
+    } else if (L) {
+      out = { synced: false, index: -1, text: "", prev: "", next: "", start: 0, end: 0, progress: 0 };
+    }
+    if (out) out = applyFilter("lyric", out, m);
+    var key = m && out ? m.trackID + ":" + out.index : "none";
+    dy.lyric = out;
+    if (key !== lyricKey) { lyricKey = key; if (started) emit("line", out); }
+  }
+  function tryProviders() {
+    var m = dy.media;
+    if (!m || !providers.length || providerTried === m.trackID) return;
+    providerTried = m.trackID;
+    var snap = m, i = 0;
+    (function next() {
+      if (i >= providers.length) return;
+      var p = providers[i++];
+      Promise.resolve().then(function () { return p.fn(snap); }).then(function (r) {
+        if (!dy.media || dy.media.trackID !== snap.trackID) return;
+        if (r) provide(r, { source: p.name }); else next();
+      }).catch(function (e) { once("p:" + p.name, "lyrics provider '" + p.name + "' failed: " + str(e)); next(); });
+    })();
+  }
+  var lyricsPort = {
+    get: function () { return dy.lyrics; }, current: function () { return dy.lyric; },
+    getOffset: function () { return dy.lyrics ? dy.lyrics.offset || 0 : 0; },
+    lineAt: lineAt, parseLRC: parseLRC, onChange: function (fn) { return on("lyrics", fn); }, onLine: function (fn) { return on("line", fn); },
+    provide: provide,
+    setOffset: function (s) { if (!has("lyrics.write")) { once("perm:lyrics", "ports.lyrics.setOffset needs the 'lyrics.write' permission"); return; } N.lyricsOffset(+s || 0); },
+    clear: function () { rawLyrics = null; dy.lyrics = null; if (has("lyrics.write")) N.lyricsClear(); },
+    retry: function () { if (has("lyrics.write")) N.lyricsRetry(); },
+    registerProvider: function (name, fn) { providers.push({ name: String(name), fn: fn }); }
+  };
+  Object.defineProperty(lyricsPort, "state", { get: function () { return dy.lyricsState; } });
+  dy.ports = {
+    media: {
+      get: function () { return dy.media; }, onChange: function (fn) { return on("media", fn); },
+      setLocalOffset: function (s) { localOffset = +s || 0; },
+      override: function (o) { override = o || null; }, player: dy.player
+    },
+    lyrics: lyricsPort, bus: dy.bus
+  };
+
+  // ---------- scene compiler: "=expression" strings, "when", "for" ----------
+  var exprCache = {};
+  function exprFn(src) {
+    if (exprCache[src]) return exprCache[src];
+    var fn;
+    try { fn = new Function("dy", "scope", "with(dy){with(scope){return (" + src + "\n);}}"); }
+    catch (e) { once("syn:" + src, "scene expression has a syntax error: =" + src + "  (" + e.message + ")"); fn = null; }
+    var f = function (sc) {
+      if (!fn) return undefined;
+      try { return fn(dy, sc); }
+      catch (e) { once("expr:" + src + e.message, "scene expression failed: =" + src + "  (" + e.message + ")"); return undefined; }
+    };
+    exprCache[src] = f; return f;
+  }
+  function constFn(v) { return function () { return v; }; }
+  function compileValue(v) {
+    if (typeof v === "string") return v.charAt(0) === "=" ? exprFn(v.slice(1)) : constFn(v);
+    if (Array.isArray(v)) { var fs = v.map(compileValue); return function (sc) { var o = []; for (var i = 0; i < fs.length; i++) o.push(fs[i](sc)); return o; }; }
+    if (v && typeof v === "object") {
+      var keys = Object.keys(v), vf = keys.map(function (k) { return compileValue(v[k]); });
+      return function (sc) { var o = {}; for (var i = 0; i < keys.length; i++) { var r = vf[i](sc); if (r !== undefined) o[keys[i]] = r; } return o; };
+    }
+    return constFn(v);
+  }
+  function compileNode(n) {
+    if (n.type === "for") {
+      var inF = compileValue(n["in"]), as = n.as || "item", idx = n.index || "i", body = (n.children || []).map(compileNode);
+      return function (sc, out) {
+        var arr = inF(sc);
+        if (typeof arr === "number") { var c = Math.max(0, Math.min(512, Math.floor(arr))); arr = []; for (var q = 0; q < c; q++) arr.push(q); }
+        if (!arr || !arr.length) return;
+        for (var i = 0; i < arr.length && i < 512; i++) {
+          var s2 = Object.create(sc); s2[as] = arr[i]; s2[idx] = i;
+          for (var b = 0; b < body.length; b++) body[b](s2, out);
+        }
+      };
+    }
+    var whenF = n.when !== undefined ? compileValue(n.when) : null;
+    var kids = n.children ? n.children.map(compileNode) : null;
+    var rest = {}; for (var k in n) if (k !== "children" && k !== "when") rest[k] = n[k];
+    var restF = compileValue(rest);
+    return function (sc, out) {
+      if (whenF && !whenF(sc)) return;
+      var o = restF(sc);
+      if (kids) { o.children = []; for (var i = 0; i < kids.length; i++) kids[i](sc, o.children); }
+      out.push(o);
+    };
+  }
+  G.__dyLoadScene = function (json) {
+    try { var f = compileNode(JSON.parse(json)); compiled = function () { var out = []; f({}, out); return out[0] || null; }; }
+    catch (e) { once("scene", "scene.json could not be loaded: " + str(e)); }
+  };
+  G.__dyNoop = function () {};
+  G.__dyInit = function (json) {
+    var s = JSON.parse(json);
+    dy.modID = s.modID; dy.permissions = s.permissions || [];
+    store = s.storage || {};
+  };
+
+  // ---------- the one entry point the host calls ----------
+  function applyStatic(s) {
+    if (s.options) {
+      var changed = JSON.stringify(s.options) !== JSON.stringify(dy.options);
+      dy.options = s.options; if (changed && started) emit("options", dy.options);
+    }
+    if (s.size) dy.size = s.size;
+    if (s.system) dy.system = s.system;
+    if (s.paused !== undefined) { var was = dy.paused; dy.paused = !!s.paused; if (started && was !== dy.paused) emit("paused", dy.paused); }
+    if ("media" in s) setMedia(s.media);
+    if ("lyrics" in s) { rawLyrics = s.lyrics; dy.lyrics = rawLyrics ? applyFilter("lyrics", rawLyrics, dy.media) : null; if (started) emit("lyrics", dy.lyrics); }
+    if ("lyricsState" in s) {
+      dy.lyricsState = s.lyricsState; dy.lyricPlaceholder = PH[s.lyricsState] || "♪";
+      if (started) emit("lyricsState", s.lyricsState);
+      if (s.lyricsState === "none") tryProviders();
+    }
+  }
+  G.__dyStep = function (sJSON, tJSON) {
+    try {
+      if (sJSON) applyStatic(JSON.parse(sJSON));
+      var t = tJSON ? JSON.parse(tJSON) : null;
+      dy.time = new Date(t && t.now ? t.now : Date.now());
+      if (t) dy.audio = t.audio || null;
+      rebuildMedia(); updateLyric();
+      if (!started) { started = true; emit("ready"); }
+      if (t) emit("tick", { media: dy.media, lyric: dy.lyric, time: dy.time });
+      var tree = typeof dy.render === "function" ? dy.render(dy) : (compiled ? compiled() : null);
+      var s = JSON.stringify(tree === undefined ? null : tree);
+      lastGood = s; return s;
+    } catch (e) { once("step:" + (e && e.message), "error: " + str(e)); return lastGood; }
+  };
+})(this);
