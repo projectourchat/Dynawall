@@ -51,7 +51,7 @@ struct ModLayerView: View {
     }
 
     @ViewBuilder private func nativeContent(_ inst: ModInstance, _ size: CGSize) -> some View {
-        if let entry = NativeModRegistry.shared.lookup(inst.modID) {
+        if let modType = NativeModRegistry.shared.lookup(inst.modID) {
             let opts = Dictionary(uniqueKeysWithValues: inst.options.map { ($0.key, $0.value.any) })
             let mediaInfo = nowPlaying.media
             let art: NSImage? = {
@@ -98,7 +98,7 @@ struct ModLayerView: View {
                 audioLevels: spectrum.levels,
                 isPaused: sys.paused
             )
-            entry.makeView(ctx)
+            modType.makeView(context: ctx)
         } else {
             Text(inst.modID)
                 .font(.caption)

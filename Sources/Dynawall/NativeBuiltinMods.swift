@@ -261,7 +261,7 @@ private struct ParticlesView: View {
 
     private func seed() {
         let n = Int(ctx.number("count", default: 60))
-        let w = ctx.size.width, h = ctx.size.height
+        let w = Double(ctx.size.width), h = Double(ctx.size.height)
         particles = (0..<n).map { _ in
             Particle(
                 x: .random(in: 0...w), y: .random(in: 0...h),
@@ -276,7 +276,7 @@ private struct ParticlesView: View {
         let dt = min(0.05, now.timeIntervalSince(last))
         last = now
         let speed = ctx.number("speed", default: 1)
-        let w = ctx.size.width, h = ctx.size.height
+        let w = Double(ctx.size.width), h = Double(ctx.size.height)
         for i in particles.indices {
             particles[i].x += particles[i].vx * dt * speed
             particles[i].y += particles[i].vy * dt * speed

@@ -84,7 +84,7 @@ protocol DynawallMod {
     static var defaultSize: CGSize { get }
     static var optionsSchema: [ModOptionDescriptor] { get }
     static var requiredPermissions: [ModPermission] { get }
-    static func makeView(context: ModContext) -> AnyView
+    @ViewBuilder static func makeView(context: ModContext) -> AnyView
 }
 
 extension DynawallMod {
@@ -93,22 +93,14 @@ extension DynawallMod {
     static var requiredPermissions: [ModPermission] { [] }
 }
 
-// MARK: - Registry entry (concrete, no existential metatype static calls)
-
-struct NativeModEntry {
-    let id: String
-    let name: String
-    let defaultSize: CGSize
-    let makeView: (ModContext) -> AnyView
-}
-
 // MARK: - Registry
 
 final class NativeModRegistry {
     static let shared = NativeModRegistry()
-    private var entries: [String: NativeModEntry] = [:]
+    private var mods: [String: any DynawallMod.Type] = [:]
 
     private init() {
+        // Built-in native mods
         register(PlayerCardMod.self)
         register(LyricsMod.self)
         register(NeonClockMod.self)
@@ -118,30 +110,24 @@ final class NativeModRegistry {
     }
 
     func register<M: DynawallMod>(_ type: M.Type) {
-        entries[type.id] = NativeModEntry(
-            id: type.id,
-            name: type.name,
-            defaultSize: type.defaultSize,
-            makeView: { type.makeView(context: $0) }
-        )
+        mods[type.id] = type
     }
 
-    func lookup(_ id: String) -> NativeModEntry? {
-        entries[id]
+    func lookup(_ id: String) -> (any DynawallMod.Type)? {
+        mods[id]
     }
 
-    var allIDs: [String] { Array(entries.keys).sorted() }
+    var allIDs: [String] { Array(mods.keys).sorted() }
 
     var all: [(id: String, name: String, size: CGSize)] {
-        entries.values
-            .map { (id: $0.id, name: $0.name, size: $0.defaultSize) }
+        mods.values.map { (id: $0.id, name: $0.name, size: $0.defaultSize) }
             .sorted { $0.name < $1.name }
     }
 }
 
 // MARK: - Live audio spectrum provider (on-demand)
 
-/// Provides smooth FFT levels only while at least one mod requests them.
+/// Provides smooth 60+ fps FFT levels only while at least one mod requests them.
 final class AudioSpectrumProvider: ObservableObject {
     static let shared = AudioSpectrumProvider()
     @Published private(set) var levels: [Float] = Array(repeating: 0, count: 64)
@@ -161,11 +147,12 @@ final class AudioSpectrumProvider: ObservableObject {
     }
 
     private func start() {
-        // AudioAnalyzer.bands is [Float] (non-optional)
+        // Bridge existing AudioAnalyzer when available
         AudioAnalyzer.shared.$bands
             .receive(on: DispatchQueue.main)
             .sink { [weak self] bands in
-                guard let self else { return }
+                guard let self = self else { return }
+                // pad / trim to 64
                 var out = [Float](repeating: 0, count: 64)
                 let n = min(64, bands.count)
                 for i in 0..<n { out[i] = bands[i] }

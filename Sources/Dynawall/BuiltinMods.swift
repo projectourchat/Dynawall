@@ -87,25 +87,3 @@ enum BuiltinMods {
         ]
     }
 }
-
-// Convenience memberwise init for ModManifest
-extension ModManifest {
-    init(id: String, name: String, author: String? = nil, version: String? = nil,
-         description: String? = nil, width: Double? = nil, height: Double? = nil,
-         permissions: [String]? = nil, options: [ModOption]? = nil) {
-        self.id = id
-        self.name = name
-        self.author = author
-        self.version = version
-        self.description = description
-        self.entry = nil
-        self.width = width
-        self.height = height
-        self.permissions = permissions
-        self.fill = nil
-        self.options = options
-        self.fonts = nil
-        self.glass = nil
-        self.rotation = nil
-    }
-}
