@@ -17,7 +17,8 @@ final class AudioAnalyzer: ObservableObject {
     private var sampleRate: Double = 44100
     private let lock = NSLock()
     private var smoothed = [Float](repeating: 0, count: 64)
-    private var timer: Timer?
+    private var timer: DispatchSourceTimer?
+    private let queue = DispatchQueue(label: "dynawall.audio.fft", qos: .userInitiated)
 
     private init() {
         setup = vDSP_create_fftsetup(11, FFTRadix(kFFTRadix2))!
@@ -27,16 +28,25 @@ final class AudioAnalyzer: ObservableObject {
 
     func start() {
         guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.compute() }
+        let t = DispatchSource.makeTimerSource(queue: queue)       // the FFT runs off the main thread
+        t.schedule(deadline: .now(), repeating: 1.0 / 30.0, leeway: .milliseconds(4))
+        t.setEventHandler { [weak self] in self?.compute() }
+        timer = t
+        t.resume()
     }
 
     func stop() {
-        timer?.invalidate()
+        timer?.cancel()
         timer = nil
         lock.lock(); ring.removeAll(); lock.unlock()
-        smoothed = [Float](repeating: 0, count: bandCount)
-        json = nil
-        level = 0
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.smoothed = [Float](repeating: 0, count: self.bandCount)
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.json = nil
+            self?.level = 0
+        }
     }
 
     /// Thread-safe; called from the audio capture queues.
@@ -105,8 +115,12 @@ final class AudioAnalyzer: ObservableObject {
         func list(_ a: [Float]) -> String { a.map { String(format: "%.3f", $0) }.joined(separator: ",") }
         let lv = min(1, rms * 4)
 
-        json = "{\"b\":[\(list(bands))],\"w\":[\(list(wave))],\"l\":\(String(format: "%.3f", lv)),"
+        let out = "{\"b\":[\(list(bands))],\"w\":[\(list(wave))],\"l\":\(String(format: "%.3f", lv)),"
              + "\"ba\":\(String(format: "%.3f", avg(0, 10))),\"m\":\(String(format: "%.3f", avg(10, 36))),\"t\":\(String(format: "%.3f", avg(36, 64)))}"
-        level = lv
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.timer != nil else { return }    // ignore a frame that finished after stop()
+            self.json = out
+            self.level = lv
+        }
     }
 }

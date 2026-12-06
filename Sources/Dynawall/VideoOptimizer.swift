@@ -5,7 +5,8 @@ import CoreImage
 import VideoToolbox
 import Combine
 
-/// User-tunable performance options (saved with the other settings).
+/// User-tunable performance options (saved with the other settings). Every key is optional when loading, so
+/// settings saved by an older version still load.
 struct PerfSettings: Codable, Equatable {
     /// "efficient" (cap 1080p) | "balanced" (cap 1440p) | "crisp" (cap 4K). Always limited to the screen's own pixels.
     var quality = "balanced"
@@ -16,8 +17,29 @@ struct PerfSettings: Codable, Equatable {
     var pauseInLowPower = true
     /// How often the menu bar tint follows the wallpaper. 0 = off.
     var tintSyncSeconds: Double = 5
-    /// How often a glass-text mod gets a fresh blurred backdrop.
-    var glassFeedSeconds: Double = 1.5
+    /// How often the glass backdrop (snapshot of the wallpaper) is refreshed.
+    var glassFeedSeconds: Double = 3
+    /// true = real-time blur behind glass (looks perfect, costs GPU every video frame). false = snapshot (light).
+    var glassLive = false
+    /// Frame-rate cap for mods' requestAnimationFrame (15 / 30 / 60).
+    var modFPS: Double = 30
+
+    init() {}
+    enum CodingKeys: String, CodingKey {
+        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, glassFeedSeconds, glassLive, modFPS
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        quality = try c.decodeIfPresent(String.self, forKey: .quality) ?? "balanced"
+        codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "auto"
+        pauseWhenCovered = try c.decodeIfPresent(Bool.self, forKey: .pauseWhenCovered) ?? true
+        pauseOnBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnBattery) ?? false
+        pauseInLowPower = try c.decodeIfPresent(Bool.self, forKey: .pauseInLowPower) ?? true
+        tintSyncSeconds = try c.decodeIfPresent(Double.self, forKey: .tintSyncSeconds) ?? 5
+        glassFeedSeconds = try c.decodeIfPresent(Double.self, forKey: .glassFeedSeconds) ?? 3
+        glassLive = try c.decodeIfPresent(Bool.self, forKey: .glassLive) ?? false
+        modFPS = try c.decodeIfPresent(Double.self, forKey: .modFPS) ?? 30
+    }
 }
 
 /// What the player should open for a chosen video.
@@ -54,15 +76,31 @@ final class VideoOptimizer: ObservableObject {
     @Published private(set) var progress: [String: Progress] = [:]
     @Published private(set) var notes: [String: String] = [:]
 
+    struct CacheEntry: Identifiable, Equatable {
+        let url: URL
+        let bytes: Int64
+        var id: URL { url }
+        var name: String { url.lastPathComponent }
+    }
+    struct CacheInfo: Equatable {
+        var bytes: Int64 = 0
+        var entries: [CacheEntry] = []
+    }
+    /// What is in the optimized-video cache. Updated after every job, every clean-up and when Settings opens.
+    @Published private(set) var cache = CacheInfo()
+
     private let queue = DispatchQueue(label: "dynawall.optimizer", qos: .utility)
     private var flags: [String: Flag] = [:]          // main thread only
 
-    private init() { cleanPartials() }
+    private init() {
+        cleanPartials()
+        refreshCache()
+    }
 
     // MARK: public
 
     func resolve(url: URL, role: String, isForeground: Bool, key: String, amount: Double,
-                 perf: PerfSettings, completion: @escaping (OptimizedVideo) -> Void) {
+                 perf: PerfSettings, force: Bool = false, completion: @escaping (OptimizedVideo) -> Void) {
         flags[role]?.set()
         let flag = Flag()
         flags[role] = flag
@@ -70,12 +108,13 @@ final class VideoOptimizer: ObservableObject {
         queue.async { [weak self] in
             guard let self = self, !flag.isSet else { return }
             let result = self.process(url: url, role: role, isForeground: isForeground, key: key,
-                                      amount: amount, perf: perf, target: target, flag: flag)
+                                      amount: amount, perf: perf, target: target, flag: flag, force: force)
             DispatchQueue.main.async {
                 guard !flag.isSet else { return }
                 self.progress[role] = nil
                 self.notes[role] = result.summary
                 completion(result)
+                self.refreshCache()
             }
         }
     }
@@ -94,15 +133,35 @@ final class VideoOptimizer: ObservableObject {
         return d
     }
 
-    func cacheBytes() -> Int64 {
-        let files = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return files.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+    /// Re-reads the cache folder (file sizes come from the disk, so the number is always real).
+    func refreshCache() {
+        let dir = cacheDir
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let keys: [URLResourceKey] = [.fileSizeKey, .totalFileAllocatedSizeKey]
+            let files = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? [])
+                .filter { !$0.lastPathComponent.contains(".partial") && $0.pathExtension == "mov" }
+            var entries: [CacheEntry] = files.map { f in
+                let v = try? f.resourceValues(forKeys: Set(keys))
+                let size = Int64(v?.totalFileAllocatedSize ?? v?.fileSize ?? 0)
+                return CacheEntry(url: f, bytes: size)
+            }
+            entries.sort { $0.bytes > $1.bytes }
+            let info = CacheInfo(bytes: entries.reduce(0) { $0 + $1.bytes }, entries: entries)
+            DispatchQueue.main.async { if self?.cache != info { self?.cache = info } }
+        }
     }
 
     /// Deletes every optimized file except the ones in `keep` (the ones playing right now).
     func clearCache(keeping keep: Set<URL> = []) {
-        let files = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)) ?? []
-        for f in files where !keep.contains(f) { try? FileManager.default.removeItem(at: f) }
+        let dir = cacheDir
+        let keepPaths = Set(keep.map { $0.standardizedFileURL.path })
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for f in files where !keepPaths.contains(f.standardizedFileURL.path) && !f.lastPathComponent.contains(".partial") {
+                try? FileManager.default.removeItem(at: f)
+            }
+            DispatchQueue.main.async { self?.refreshCache() }
+        }
     }
 
     private func cleanPartials() {
@@ -227,7 +286,7 @@ final class VideoOptimizer: ObservableObject {
     // MARK: process
 
     private func process(url: URL, role: String, isForeground: Bool, key: String, amount: Double,
-                         perf: PerfSettings, target: CGSize, flag: Flag) -> OptimizedVideo {
+                         perf: PerfSettings, target: CGSize, flag: Flag, force: Bool) -> OptimizedVideo {
         let original = { (msg: String) in OptimizedVideo(url: url, baked: false, summary: msg) }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { return original("No video track found.") }
@@ -239,9 +298,9 @@ final class VideoOptimizer: ObservableObject {
             return original("Already efficient (\(inDesc)), playing the original.")
         }
 
-        let out = outputURL(url: url, plan: p, key: p.bake ? key : "none", amount: amount, role: role)
+        let out = outputURL(url: url, plan: p, key: p.bake ? key : "none", amount: amount, role: role, salt: force ? "r\(Int(Date().timeIntervalSince1970))" : "")
         let outDesc = "\(Int(p.out.width))×\(Int(p.out.height)) \(Self.codecName(p.codec)) \(p.bitrate / 1_000_000) Mbps \(Int(p.fps.rounded())) fps"
-        if FileManager.default.fileExists(atPath: out.path) {
+        if !force && FileManager.default.fileExists(atPath: out.path) {
             return OptimizedVideo(url: out, baked: p.bake, summary: "Optimized: \(inDesc) → \(outDesc) (cached).")
         }
 
@@ -274,11 +333,11 @@ final class VideoOptimizer: ObservableObject {
         c == .h264 ? "H.264" : (c == .hevcWithAlpha ? "HEVC+alpha" : "HEVC")
     }
 
-    private func outputURL(url: URL, plan p: Plan, key: String, amount: Double, role: String) -> URL {
+    private func outputURL(url: URL, plan p: Plan, key: String, amount: Double, role: String, salt: String) -> URL {
         let attrs = (try? FileManager.default.attributesOfItem(atPath: url.path)) ?? [:]
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let sig = "v2|\(url.path)|\(mtime)|\(size)|\(Int(p.out.width))x\(Int(p.out.height))|\(p.fps)|\(p.codec.rawValue)|\(p.bitrate)|\(key)|\(key == "none" ? 0 : Int(amount * 100))"
+        let sig = "v2|\(url.path)|\(mtime)|\(size)|\(Int(p.out.width))x\(Int(p.out.height))|\(p.fps)|\(p.codec.rawValue)|\(p.bitrate)|\(key)|\(key == "none" ? 0 : Int(amount * 100))|\(salt)"
         var h: UInt64 = 0xcbf29ce484222325
         for b in sig.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
         let stem = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "/", with: "-").prefix(40)

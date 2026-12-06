@@ -17,6 +17,14 @@ Layer stack, bottom to top:
 ## Foreground video
 H.264 MP4 has no transparency. Use HEVC with alpha (.mov) or ProRes 4444.
 
+## First-run setup
+On every launch Dynawall checks which features are still off and, if any are, opens **Set up Dynawall**: start at login, control Music / Spotify /
+browsers (Automation), audio-reactive wallpapers (Screen & System Audio Recording), now playing, lyrics, menu bar tint and smart pause.
+**Enable all** switches everything on and triggers the macOS permission prompts one after another; **Enable later** closes it until the next
+launch. Once everything is on it no longer appears. It can be opened any time from the menu bar: **Setup & Permissions…**.
+macOS only asks about an app that is open, so Music / Spotify / browser permissions that are not granted yet show as "Ready" and are
+requested the first time Dynawall talks to them. After allowing Screen & System Audio Recording, reopen Dynawall.
+
 ## Performance (Settings > Performance)
 Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 
@@ -25,6 +33,8 @@ Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 - **Foreground keying is baked in.** Remove black / green / blue is applied once during optimization and stored as HEVC-with-alpha, so no live Core Image filter runs at play time. If HEVC-with-alpha can't be written on the Mac, the old live filter is used.
 - **Pauses when nobody can see it.** Per screen, when windows or a full-screen app cover the desktop; for everyone when the display sleeps, the Mac is locked, the screen saver runs, in Low Power Mode (default) or on battery (optional). Mods get `vw.paused = true` and system polling stops.
 - **Less background work.** The menu bar tint sync (was a 1280x720 frame decode + JPEG + wallpaper change every second) now probes a 192x108 thumbnail every 5 s (configurable / off) and only updates the system wallpaper when the colour really changed, at most every 10 s. Glass-text backdrops refresh every 1.5 s by default (configurable). Empty layers (no widgets / mods / foreground) are hidden so the compositor doesn't blend them. The bottom video layer is opaque.
+
+- **Smoother app, lighter glass.** Glass text and panels used a live blur (NSVisualEffectView), which WindowServer re-computes for every video frame; with several glass widgets this starves the rest of the UI. It now shows a blurred snapshot of the wallpaper that refreshes every few seconds (Settings > Performance, "Live blur" brings the old behaviour back). Settings writes are debounced, the font picker is built only when opened, imported-font CSS is cached, the audio FFT runs off the main thread, and now-playing polling is slower and no longer re-publishes the position every second.
 
 ## Mods
 Import via Settings > Mods (button, or drag a `.dymod` / `.vwmod` / `.zip` / folder onto the tab).
@@ -85,6 +95,22 @@ box bigger around the same centre, so the rotated page fits. The mod's own layou
 - **Layout rule:** when a margin is active, the page's `<html>` is pinned to the mod's box (`--dy-stage-w` x `--dy-stage-h`) inside the bigger
   web view. Use `%` / the stage variables for sizes. `vw` / `vh` now measure the bigger web view, not the box.
 - Mods with no rotation and no `room` behave exactly as before. Fill-screen mods get no extra room (the screen is the limit).
+
+### Lyrics (`vw.lyrics`, `vw.lyric`)
+Dynawall finds the lyrics of the song that `vw.media` reports (Apple Music, Spotify, YouTube / YouTube Music) from LRCLIB and hands
+them to mods, so a mod needs no network access. Only title, artist, album and length are sent to lrclib.net; results (and misses) are
+cached in `~/Library/Application Support/Dynawall/Lyrics/`. Switch it off, or adjust the timing, in Settings > Media > Lyrics.
+
+- `vw.lyrics` is `null` or `{trackID, synced, instrumental, lines: [{t, text}], plain, source, offset}`. `t` is seconds from the start.
+- `vw.lyric` is the line to show right now: `{synced, index, text, prev, next, start, end, progress}` (`progress` 0..1 inside the line).
+  It follows `vw.media.position` and the user's timing offset by itself; read it from `requestAnimationFrame` or a timer.
+  `synced: false` means plain lyrics only (or no timeline, e.g. a live stream): use `vw.lyrics.plain` / `vw.lyrics.lines`.
+- `vw.onLyrics(fn)` runs when lyrics arrive, change or are cleared.
+- Built-ins that use it: **Player Card** (option "Show lyrics") and **Lyrics** (big line-by-line view).
+
+### Animation speed
+`requestAnimationFrame` in mods is capped to `vw.fps` (Settings > Performance > Mod animation speed: 15 / 30 / 60, default 30).
+Draw from `requestAnimationFrame` as usual; no change is needed in a mod.
 
 ### Audio source
 Settings > Audio: all system audio, one app, or the default input device.

@@ -81,13 +81,9 @@ struct WidgetEditor: View {
                 get: { Color(hex: item.colorHex) },
                 set: { item.colorHex = $0.hex }))
             HStack {
-                Picker("Font", selection: Binding(get: { item.fontName ?? "" },
-                                                  set: { item.fontName = $0.isEmpty ? nil : $0 })) {
-                    Text("System").tag("")
-                    ForEach(fonts.allFamilies, id: \.self) { f in
-                        Text(fonts.isImported(f) ? "★ \(f)" : f).tag(f)
-                    }
-                }
+                FontPicker(title: "Font", systemLabel: "System",
+                           selection: Binding(get: { item.fontName ?? "" },
+                                              set: { item.fontName = $0.isEmpty ? nil : $0 }))
                 Button("Import…") { fonts.pickAndImport() }
             }
             GlassControls(glass: $item.glass, defaultPadding: 22)

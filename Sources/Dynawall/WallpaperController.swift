@@ -91,6 +91,7 @@ final class WallpaperWindow: NSWindow {
     let modsBG: NSHostingView<ModLayerView>
     let modsMid: NSHostingView<ModLayerView>
     let modsTop: NSHostingView<ModLayerView>
+    let backdrop: BackdropModel
 
     var onOcclusion: (() -> Void)?
     private var occlusionKnown = false
@@ -100,10 +101,12 @@ final class WallpaperWindow: NSWindow {
     var covered: Bool { occlusionKnown && !occlusionState.contains(.visible) }
 
     init(screen: NSScreen, store: SettingsStore) {
-        widgets = NSHostingView(rootView: WidgetLayerView(store: store))
-        modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background))
-        modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle))
-        modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top))
+        let bd = BackdropModel()
+        backdrop = bd
+        widgets = NSHostingView(rootView: WidgetLayerView(store: store, backdrop: bd))
+        modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background, backdrop: bd))
+        modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle, backdrop: bd))
+        modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top, backdrop: bd))
         screenRef = screen
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
@@ -124,6 +127,7 @@ final class WallpaperWindow: NSWindow {
         contentView = container
         setFrame(screen.frame, display: true)
         applyVisibility(store)
+        bd.attach(self)
 
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in
@@ -154,6 +158,7 @@ final class WallpaperWindow: NSWindow {
 final class WallpaperController {
     /// Files being played right now (the optimized-cache cleaner must not delete these).
     static var activeFiles: [URL] = []
+    static weak var shared: WallpaperController?
 
     private let store: SettingsStore
     private var windows: [WallpaperWindow] = []
@@ -169,6 +174,7 @@ final class WallpaperController {
         self.store = store
         self.lastPerf = store.perf
         governor = PlaybackGovernor { [weak self] in self?.scheduleRefresh() }
+        Self.shared = self
         rebuild()
         resolveAll()
 
@@ -190,6 +196,7 @@ final class WallpaperController {
             if perf != self.lastPerf {
                 let reencode = perf.quality != self.lastPerf.quality || perf.codec != self.lastPerf.codec
                 let tint = perf.tintSyncSeconds != self.lastPerf.tintSyncSeconds
+                if perf.glassFeedSeconds != self.lastPerf.glassFeedSeconds { self.windows.forEach { $0.backdrop.restartTimer() } }
                 self.lastPerf = perf
                 self.refreshPlayback()
                 if tint { DesktopSync.shared.reschedule() }
@@ -217,7 +224,7 @@ final class WallpaperController {
         resolveFront(store.frontVideoURL, key: store.frontKey, amount: store.keyAmount, perf: store.perf)
     }
 
-    private func resolveBack(_ u: URL?, perf: PerfSettings) {
+    private func resolveBack(_ u: URL?, perf: PerfSettings, force: Bool = false) {
         guard let u = u else {
             VideoOptimizer.shared.cancel(role: "back")
             current["back"] = nil
@@ -228,15 +235,16 @@ final class WallpaperController {
         }
         DesktopSync.shared.apply(video: u)
         // The previous video keeps playing while a new one is being optimized.
-        VideoOptimizer.shared.resolve(url: u, role: "back", isForeground: false, key: "none", amount: 0, perf: perf) { [weak self] r in
+        VideoOptimizer.shared.resolve(url: u, role: "back", isForeground: false, key: "none", amount: 0, perf: perf, force: force) { [weak self] r in
             guard let self = self else { return }
             self.current["back"] = r
-            self.windows.forEach { $0.back.load(r.url) }
+            self.windows.forEach { $0.back.load(r.url); $0.backdrop.invalidate() }
             Self.activeFiles = self.current.values.map { $0.url }
+            if force { VideoOptimizer.shared.clearCache(keeping: Set(Self.activeFiles)) }
         }
     }
 
-    private func resolveFront(_ u: URL?, key: String, amount: Double, perf: PerfSettings) {
+    private func resolveFront(_ u: URL?, key: String, amount: Double, perf: PerfSettings, force: Bool = false) {
         guard let u = u else {
             VideoOptimizer.shared.cancel(role: "front")
             current["front"] = nil
@@ -244,13 +252,20 @@ final class WallpaperController {
             Self.activeFiles = current.values.map { $0.url }
             return
         }
-        VideoOptimizer.shared.resolve(url: u, role: "front", isForeground: true, key: key, amount: amount, perf: perf) { [weak self] r in
+        VideoOptimizer.shared.resolve(url: u, role: "front", isForeground: true, key: key, amount: amount, perf: perf, force: force) { [weak self] r in
             guard let self = self else { return }
             self.current["front"] = r
             // baked: the key is already in the file's alpha channel; otherwise fall back to the live filter
             self.windows.forEach { $0.front.load(r.url, key: r.baked ? "none" : key, amount: amount) }
             Self.activeFiles = self.current.values.map { $0.url }
+            if force { VideoOptimizer.shared.clearCache(keeping: Set(Self.activeFiles)) }
         }
+    }
+
+    /// Settings > Performance > "Re-optimize": encodes the current videos again; the old files are removed afterwards.
+    func reoptimizeAll() {
+        resolveBack(store.backVideoURL, perf: store.perf, force: true)
+        resolveFront(store.frontVideoURL, key: store.frontKey, amount: store.keyAmount, perf: store.perf, force: true)
     }
 
     // MARK: windows

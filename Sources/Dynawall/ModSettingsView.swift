@@ -239,12 +239,7 @@ struct OptionControl: View {
             Toggle(label, isOn: bool)
         case "font":
             HStack {
-                Picker(label, selection: str) {
-                    Text("Mod default").tag("")
-                    ForEach(fonts.allFamilies, id: \.self) { f in
-                        Text(fonts.isImported(f) ? "★ \(f)" : f).tag(f)
-                    }
-                }
+                FontPicker(title: label, systemLabel: "Mod default", selection: str)
                 Button("Import…") { fonts.pickAndImport() }
             }
         default:

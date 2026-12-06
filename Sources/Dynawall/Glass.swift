@@ -108,6 +108,7 @@ struct GlassGlyphs: View {
     let text: String
     let font: Font
     var edgeWidth: CGFloat = 1
+    var backdrop: BackdropModel? = nil
 
     private func label() -> Text { Text(text).font(font) }
 
@@ -128,7 +129,7 @@ struct GlassGlyphs: View {
                 label().foregroundColor(Color.white.opacity(0.4 * cfg.glow)).blur(radius: 5)
             }
             ZStack {
-                EffectBlur(dark: dark, strength: cfg.blur)
+                GlassBlur(dark: dark, blur: cfg.blur, backdrop: backdrop)
                 Color(hex: cfg.tint).opacity(cfg.tintOpacity)
                 if liquid {
                     LinearGradient(gradient: Gradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)]),
@@ -146,11 +147,12 @@ struct GlassGlyphs: View {
 /// Optional glass box (only when "Also show a glass panel" is on).
 struct GlassBackground: View {
     let cfg: GlassConfig
+    var backdrop: BackdropModel? = nil
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: CGFloat(cfg.corner), style: .continuous)
         ZStack {
-            EffectBlur(dark: cfg.style == .frosted, strength: cfg.blur).clipShape(shape)
+            GlassBlur(dark: cfg.style == .frosted, blur: cfg.blur, backdrop: backdrop).clipShape(shape)
             shape.fill(Color(hex: cfg.tint).opacity(cfg.tintOpacity))
             if cfg.style == .liquid {
                 // lit glass: a soft sheen, light gathering along the inner edge, and a bright rim that is
@@ -233,14 +235,32 @@ final class BackdropRenderer {
     private var gens: [URL: AVAssetImageGenerator] = [:]
     private let ci = CIContext()
 
+    /// Data-URI JPEG for mods (glass text inside a web view).
     func render(url: URL, secs: Double, screen: CGSize, blur: Double, done: @escaping (String?) -> Void) {
         queue.async { [weak self] in
-            let result = self?.make(url: url, secs: secs, screen: screen, blur: blur)
+            var result: String?
+            if let self = self, let base = self.baseImage(url: url, secs: secs, screen: screen),
+               let out = self.blurred(base, blur: blur),
+               let data = NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.6]) {
+                result = "data:image/jpeg;base64," + data.base64EncodedString()
+            }
             DispatchQueue.main.async { done(result) }
         }
     }
 
-    private func make(url: URL, secs: Double, screen: CGSize, blur: Double) -> String? {
+    /// Blurred wallpaper snapshots for the native glass widgets, one image per requested blur level (0...4).
+    func renderImages(url: URL, secs: Double, screen: CGSize, levels: Set<Int>, done: @escaping ([Int: CGImage]) -> Void) {
+        queue.async { [weak self] in
+            var out: [Int: CGImage] = [:]
+            if let self = self, let base = self.baseImage(url: url, secs: secs, screen: screen) {
+                for l in levels { if let img = self.blurred(base, blur: Double(l) / 4) { out[l] = img } }
+            }
+            DispatchQueue.main.async { done(out) }
+        }
+    }
+
+    /// A small (<= 480 px) frame of the video, cropped to the screen's aspect ratio.
+    private func baseImage(url: URL, secs: Double, screen: CGSize) -> CIImage? {
         guard screen.width > 0, screen.height > 0 else { return nil }
         let gen: AVAssetImageGenerator
         if let g = gens[url] { gen = g } else {
@@ -255,19 +275,19 @@ final class BackdropRenderer {
         let dur = gen.asset.duration.seconds
         let t = dur.isFinite && dur > 0 ? min(secs, max(0, dur - 0.05)) : secs
         guard let cg = try? gen.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil) else { return nil }
-        var img = CIImage(cgImage: cg)
+        let img = CIImage(cgImage: cg)
         let ar = screen.width / screen.height
         let w = img.extent.width, h = img.extent.height
         var crop = img.extent
         if w / h > ar { let nw = h * ar; crop = CGRect(x: (w - nw) / 2, y: 0, width: nw, height: h) }
         else { let nh = w / ar; crop = CGRect(x: 0, y: (h - nh) / 2, width: w, height: nh) }
-        img = img.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
-        let blurred = img.clampedToExtent()
+        return img.cropped(to: crop).transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+    }
+
+    private func blurred(_ img: CIImage, blur: Double) -> CGImage? {
+        let b = img.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5 + 9.0 * blur])
             .cropped(to: img.extent)
-        guard let out = ci.createCGImage(blurred, from: blurred.extent),
-              let data = NSBitmapImageRep(cgImage: out).representation(using: .jpeg, properties: [.compressionFactor: 0.6])
-        else { return nil }
-        return "data:image/jpeg;base64," + data.base64EncodedString()
+        return ci.createCGImage(b, from: b.extent)
     }
 }

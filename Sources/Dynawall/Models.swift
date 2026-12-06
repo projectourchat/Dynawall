@@ -78,7 +78,19 @@ final class SettingsStore: ObservableObject {
         perf = pf
     }
 
+    private var saveWork: DispatchWorkItem?
+
+    /// Slider drags change settings dozens of times a second; write them once things settle.
     private func save() {
+        saveWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
+    }
+
+    func saveNow() {
+        saveWork?.cancel()
+        saveWork = nil
         let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: frontKey, keyAmount: keyAmount, perf: perf)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }

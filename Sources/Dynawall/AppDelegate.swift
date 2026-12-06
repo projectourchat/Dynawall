@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var controller: WallpaperController!
     private var settingsWindow: NSWindow?
+    private var setupWindow: NSWindow?
     private let pauseItem = NSMenuItem(title: "Pause", action: #selector(togglePause), keyEquivalent: "p")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -21,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "About Dynawall", action: #selector(showAbout), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: "Mask Studio…", action: #selector(openMaskStudio), keyEquivalent: "m"))
+        menu.addItem(NSMenuItem(title: "Setup & Permissions…", action: #selector(openSetup), keyEquivalent: ""))
         pauseItem.target = self
         menu.addItem(pauseItem)
         menu.addItem(.separator())
@@ -34,9 +36,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
 
         openSettings()
+
+        // Every time Dynawall opens, offer to switch on whatever is still off ("Enable later" just closes it).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            SetupManager.shared.refresh { pending in
+                if pending > 0 { self?.openSetup() }
+            }
+        }
+    }
+
+    @objc func openSetup() {
+        if setupWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 600),
+                             styleMask: [.titled, .closable],
+                             backing: .buffered, defer: false)
+            w.title = "Set up Dynawall"
+            w.contentView = NSHostingView(rootView: SetupView(close: { [weak self] in self?.setupWindow?.close() }))
+            w.isReleasedWhenClosed = false
+            w.center()
+            setupWindow = w
+        }
+        SetupManager.shared.refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        setupWindow?.makeKeyAndOrderFront(nil)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        SettingsStore.shared.saveNow()
         DesktopSync.shared.stop()
         DesktopSync.shared.restore()
     }

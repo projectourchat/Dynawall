@@ -21,20 +21,22 @@ enum BuiltinMods {
         "vw.neon-hud-clock": ["manifest.json": hudManifest, "index.html": hudHTML],
         "vw.particle-field": ["manifest.json": particleManifest, "index.html": particleHTML],
         "vw.audio-visualizer": ["manifest.json": audioManifest, "index.html": audioHTML],
-        "vw.player-card": ["manifest.json": playerManifest, "index.html": playerHTML]
+        "vw.player-card": ["manifest.json": playerManifest, "index.html": playerHTML],
+        "vw.lyrics-view": ["manifest.json": lyricsManifest, "index.html": lyricsHTML]
     ]
 
     static let playerManifest = #"""
     {
       "id": "vw.player-card", "name": "Player Card", "author": "Neoblizz7x",
-      "version": "1.0", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist and a live timeline. Reference mod for vw.media.",
-      "width": 460, "height": 170,
+      "version": "1.1", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist, the current lyric line and a live timeline. Reference mod for vw.media and vw.lyric.",
+      "width": 460, "height": 190,
       "permissions": [],
       "options": [
         {"id": "artColor", "label": "Accent from artwork", "type": "bool", "default": true},
         {"id": "accent", "label": "Accent color", "type": "color", "default": "#FFFFFF"},
         {"id": "backdrop", "label": "Blurred artwork backdrop", "type": "bool", "default": true},
         {"id": "showTime", "label": "Show timeline", "type": "bool", "default": true},
+        {"id": "showLyrics", "label": "Show lyrics", "type": "bool", "default": true},
         {"id": "hideIdle", "label": "Hide when nothing plays", "type": "bool", "default": true},
         {"id": "font", "label": "Font", "type": "font", "default": ""}
       ]
@@ -54,7 +56,9 @@ enum BuiltinMods {
     #src{font-size:11px;letter-spacing:.14em;text-transform:uppercase;opacity:.65}
     #title{font-size:20px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #artist{font-size:14px;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.2em}
-    #tl{margin-top:10px}
+    #lyric{font-size:13px;font-style:italic;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.3em;transition:opacity .3s}
+    #lyric:empty{opacity:0}
+    #tl{margin-top:8px}
     #bar{height:4px;border-radius:2px;background:rgba(255,255,255,.22);overflow:hidden}
     #fill{height:100%;width:100%;background:var(--a,#fff);transform-origin:left center;transform:scaleX(0)}
     #times{display:flex;justify-content:space-between;font-size:11px;opacity:.7;margin-top:5px;font-variant-numeric:tabular-nums}
@@ -62,7 +66,7 @@ enum BuiltinMods {
     <div id="card" class="idle">
       <div id="bg"></div><div id="art"></div>
       <div id="info">
-        <div id="src"></div><div id="title"></div><div id="artist"></div>
+        <div id="src"></div><div id="title"></div><div id="artist"></div><div id="lyric"></div>
         <div id="tl"><div id="bar"><div id="fill"></div></div><div id="times"><span id="t1"></span><span id="t2"></span></div></div>
       </div>
     </div>
@@ -93,9 +97,20 @@ enum BuiltinMods {
     }
     vw.onMedia(render); vw.onOptionChanged(render); render();
 
+    let lyText = '';
+    function lyrics() {
+      const e = $('lyric');
+      if (vw.options.showLyrics === false) { e.style.display = 'none'; return; }
+      e.style.display = '';
+      const l = vw.lyric;
+      const t = l && l.synced ? l.text : '';
+      if (t !== lyText) { lyText = t; e.textContent = t ? '\u266A ' + t : ''; }
+    }
+
     function frame() {
       requestAnimationFrame(frame);
       if (vw.paused) return;
+      lyrics();
       const m = vw.media;
       if (!m || vw.options.showTime === false) return;
       const has = m.duration > 0;
@@ -105,6 +120,60 @@ enum BuiltinMods {
       if (b !== s2) { s2 = b; $('t2').textContent = b; }
     }
     frame();
+    </script>
+    """#
+
+    static let lyricsManifest = #"""
+    {
+      "id": "vw.lyrics-view", "name": "Lyrics", "author": "Neoblizz7x",
+      "version": "1.0", "description": "Big line-by-line lyrics of the song that is playing (Apple Music, Spotify, YouTube). Reference mod for vw.lyric.",
+      "width": 900, "height": 260,
+      "permissions": [],
+      "options": [
+        {"id": "accent", "label": "Highlight color", "type": "color", "default": "#FFFFFF"},
+        {"id": "artColor", "label": "Highlight from artwork", "type": "bool", "default": true},
+        {"id": "adjacent", "label": "Show previous / next line", "type": "bool", "default": true},
+        {"id": "size", "label": "Text size", "type": "number", "default": 44, "min": 20, "max": 90},
+        {"id": "font", "label": "Font", "type": "font", "default": ""}
+      ]
+    }
+    """#
+
+    static let lyricsHTML = #"""
+    <!doctype html><meta charset="utf-8">
+    <style>
+    html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,"SF Pro Display",sans-serif;color:#fff}
+    #w{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 5%;gap:.35em;text-shadow:0 2px 14px rgba(0,0,0,.55)}
+    .l{max-width:100%;line-height:1.15;transition:opacity .35s,transform .35s}
+    #cur{font-weight:750;color:var(--a,#fff)}
+    #prev,#next{font-size:.55em;opacity:.45;font-weight:600}
+    </style>
+    <div id="w"><div class="l" id="prev"></div><div class="l" id="cur"></div><div class="l" id="next"></div></div>
+    <script>
+    const $ = id => document.getElementById(id);
+    let key = '';
+    function style() {
+      const o = vw.options, m = vw.media;
+      const a = (o.artColor !== false && m && m.color) ? m.color : (o.accent || '#FFFFFF');
+      document.documentElement.style.setProperty('--a', a);
+      $('w').style.fontSize = (o.size || 44) + 'px';
+      $('w').style.fontFamily = o.font ? '"' + o.font + '",-apple-system,sans-serif' : '';
+      const adj = o.adjacent === false ? 'none' : '';
+      $('prev').style.display = adj; $('next').style.display = adj;
+    }
+    function frame() {
+      requestAnimationFrame(frame);
+      if (vw.paused) return;
+      const l = vw.lyric, m = vw.media;
+      let prev = '', cur = '', next = '';
+      if (!m) cur = '';
+      else if (!vw.lyrics) cur = '';
+      else if (vw.lyrics.instrumental) cur = '\u266A  Instrumental  \u266A';
+      else if (l && l.synced) { prev = l.prev; cur = l.text || '\u266A'; next = l.next; }
+      const k = prev + '|' + cur + '|' + next;
+      if (k !== key) { key = k; $('prev').textContent = prev; $('cur').textContent = cur; $('next').textContent = next; }
+    }
+    vw.onOptionChanged(style); vw.onMedia(style); style(); frame();
     </script>
     """#
 

@@ -82,7 +82,7 @@ final class NowPlayingMonitor: ObservableObject {
     @Published var enabled: Set<String> {
         didSet {
             UserDefaults.standard.set(Array(enabled), forKey: "media.sources")
-            poll()
+            poll(force: true)
         }
     }
 
@@ -91,6 +91,10 @@ final class NowPlayingMonitor: ObservableObject {
     private var current: MediaCandidate?
     private var lastKey = ""
     private var inFlight = false
+    private var nextPollAt = Date.distantPast
+    /// When `media.position` was last published. Mods and Settings extrapolate from it, so the position does not need
+    /// to be re-published every second (each publish wakes every mod and every observing view).
+    private(set) var positionStamp = Date()
     private var artLoading: String?
     private var artFailed: [String: Date] = [:]
     private var artCache: [String: MediaArtwork] = [:]
@@ -108,8 +112,9 @@ final class NowPlayingMonitor: ObservableObject {
 
     // MARK: Polling
 
-    private func poll() {
+    private func poll(force: Bool = false) {
         guard !inFlight else { return }
+        if !force && Date() < nextPollAt { return }
         let active = providers.filter { enabled.contains($0.id) && $0.isRunning() }
 
         var st = status
@@ -119,7 +124,7 @@ final class NowPlayingMonitor: ObservableObject {
         }
         if st != status { status = st }
 
-        if active.isEmpty { publish(nil, []); return }
+        if active.isEmpty { publish(nil, []); nextPollAt = Date().addingTimeInterval(5); return }
 
         inFlight = true
         let group = DispatchGroup()
@@ -144,6 +149,9 @@ final class NowPlayingMonitor: ObservableObject {
             }
             if st != self.status { self.status = st }
             self.publish(self.pick(from: all), all)
+            // each poll runs osascript / browser scripting: ask less often while idle, paused or hidden
+            let gap: TimeInterval = SystemMonitor.shared.paused ? 8 : (self.media?.playing == true ? 2 : 5)
+            self.nextPollAt = Date().addingTimeInterval(gap)
         }
     }
 
@@ -160,8 +168,17 @@ final class NowPlayingMonitor: ObservableObject {
     private func publish(_ c: MediaCandidate?, _ all: [MediaCandidate]) {
         current = c
         lastKey = c.map { $0.provider + "|" + $0.info.trackID } ?? ""
-        let info = c?.info
-        if media != info { media = info }
+        var info = c?.info
+        // A position that is where the last one predicts (within 1.5 s) is not news.
+        if let n = info, let old = media, old.trackID == n.trackID, old.playing == n.playing {
+            let expected = old.position + (old.playing ? Date().timeIntervalSince(positionStamp) : 0)
+            if abs(n.position - expected) < 1.5 {
+                var same = n
+                same.position = old.position
+                if same == old { info = old }
+            }
+        }
+        if media != info { media = info; positionStamp = Date() }
         ensureArtwork(for: c)
     }
 
@@ -212,11 +229,11 @@ final class NowPlayingMonitor: ObservableObject {
             case .seek(let s): m.position = s
             default: break
             }
-            if m != media { media = m }
+            if m != media { media = m; positionStamp = Date() }
         }
         ctlQueue.async { [weak self] in
             _ = p.perform(cmd, on: c)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.poll() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.poll(force: true) }
         }
     }
 }

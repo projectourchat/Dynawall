@@ -7,7 +7,7 @@ enum ModAPI {
     /// Injected into every mod before its own scripts run.
     static let js = #"""
     (function(){
-      const L = {opt: [], sys: [], aud: [], med: [], rot: []};
+      const L = {opt: [], sys: [], aud: [], med: [], rot: [], lyr: []};
       let lastMedia = 'null', lastShape = 'null';
       const fireMedia = () => L.med.forEach(f => { try { f(window.vw.media); } catch (e) { console.error(e); } });
       const ok = () => window.vw.permissions.indexOf('media.control') >= 0;
@@ -16,7 +16,30 @@ enum ModAPI {
         try { window.webkit.messageHandlers.vw.postMessage({t: 'media', c: c, a: a === undefined ? null : a}); return true; }
         catch (e) { return false; }
       };
+      // Caps requestAnimationFrame to vw.fps (Settings > Performance), so a mod that draws 60 times a second
+      // does not keep an Intel GPU busy. All callbacks of one frame share one decision.
+      const raf0 = window.requestAnimationFrame.bind(window), caf0 = window.cancelAnimationFrame.bind(window);
+      const rafLive = new Map();
+      let rafSeq = 0, gateT = -1, gateOpen = true, lastFire = 0;
+      window.requestAnimationFrame = cb => {
+        const id = ++rafSeq;
+        const step = t => {
+          if (!rafLive.has(id)) return;
+          if (t !== gateT) {
+            gateT = t;
+            const f = (window.vw && window.vw.fps) || 30;
+            gateOpen = f >= 59 || t - lastFire >= 1000 / f - 2;
+            if (gateOpen) lastFire = t;
+          }
+          if (gateOpen) { rafLive.delete(id); try { cb(t); } catch (e) { console.error(e); } }
+          else rafLive.set(id, raf0(step));
+        };
+        rafLive.set(id, raf0(step));
+        return id;
+      };
+      window.cancelAnimationFrame = id => { const r = rafLive.get(id); rafLive.delete(id); if (r !== undefined) caf0(r); };
       window.vw = {
+        fps: 30,
         options: {},
         permissions: [],
         system: {cpu: 0, memory: 0, battery: null, charging: false},
@@ -48,6 +71,28 @@ enum ModAPI {
         // Called when the track, play state or artwork changes (not on every position tick).
         onMedia(f) { L.med.push(f); },
         _artwork(a) { this._art = a || null; fireMedia(); },
+        // Lyrics of the playing song (found by Dynawall, no network access needed in the mod):
+        //   vw.lyrics = null | {trackID, synced, instrumental, lines: [{t, text}], plain, source, offset}
+        //   vw.lyric  = null | {synced, index, text, prev, next, start, end, progress}  (the line to show right now)
+        //   vw.onLyrics(fn)  called when lyrics arrive or change (fn gets vw.lyrics)
+        lyrics: null, _lyOff: 0,
+        get lyric() {
+          const l = this.lyrics, m = this.media;
+          if (!l || !m || l.trackID !== m.trackID) return null;
+          if (!l.synced || !l.lines.length || !(m.duration > 0)) return {synced: false, index: -1, text: '', prev: '', next: '', start: 0, end: 0, progress: 0};
+          const ls = l.lines, p = m.position + this._lyOff;
+          let lo = 0, hi = ls.length - 1, i = -1;
+          while (lo <= hi) { const mid = (lo + hi) >> 1; if (ls[mid].t <= p) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+          const cur = i >= 0 ? ls[i] : null, nx = ls[i + 1] || null;
+          const start = cur ? cur.t : 0, end = nx ? nx.t : (m.duration > start ? m.duration : start + 5);
+          return {synced: true, index: i, text: cur ? cur.text : '', prev: i > 0 ? ls[i - 1].text : '', next: nx ? nx.text : '',
+                  start: start, end: end, progress: Math.max(0, Math.min(1, (p - start) / Math.max(0.01, end - start)))};
+        },
+        onLyrics(f) { L.lyr.push(f); },
+        _lyrics(l, off) {
+          this.lyrics = l ? Object.assign({offset: off || 0}, l) : null; this._lyOff = +off || 0;
+          L.lyr.forEach(f => { try { f(this.lyrics); } catch (e) { console.error(e); } });
+        },
         onOptionChanged(f) { L.opt.push(f); },
         onUpdate(f) { L.sys.push(f); },
         onAudio(f) { L.aud.push(f); },
@@ -226,7 +271,7 @@ struct ModWebView: NSViewRepresentable {
         let ucc = WKUserContentController()
         let first = optionsJSON()
         let fcss = fontCSS(), gj = glassJSON()
-        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first); vw.permissions = \(ModAPI.json(mod.manifest.permissions ?? [])); vw.glass = \(gj); vw.fonts = \(familiesJSON()); vw._fontCSS(\(ModAPI.json([fcss]))[0]); vw._setRotation(\(rotationArgs())); document.addEventListener('DOMContentLoaded', () => vw._setRotation(vw.rotation, vw.stage));",
+        ucc.addUserScript(WKUserScript(source: ModAPI.js + "\nvw.options = \(first); vw.permissions = \(ModAPI.json(mod.manifest.permissions ?? [])); vw.glass = \(gj); vw.fonts = \(familiesJSON()); vw._fontCSS(\(ModAPI.json([fcss]))[0]); vw.fps = \(Int(SettingsStore.shared.perf.modFPS)); vw._setRotation(\(rotationArgs())); document.addEventListener('DOMContentLoaded', () => vw._setRotation(vw.rotation, vw.stage));",
                                        injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let conf = WKWebViewConfiguration()
         conf.userContentController = ucc
@@ -239,6 +284,7 @@ struct ModWebView: NSViewRepresentable {
         context.coordinator.lastGlass = gj
         context.coordinator.lastFonts = fcss
         context.coordinator.lastRotation = rotationJSON()
+        context.coordinator.lastFPS = SettingsStore.shared.perf.modFPS
 
         let url = mod.entryURL, dir = mod.dir
         if mod.manifest.permissions?.contains("network") == true {
@@ -267,6 +313,11 @@ struct ModWebView: NSViewRepresentable {
             context.coordinator.lastGlass = g
             web.evaluateJavaScript("window.vw && vw._setGlass(\(g))")
         }
+        let fps = SettingsStore.shared.perf.modFPS
+        if fps != context.coordinator.lastFPS {
+            context.coordinator.lastFPS = fps
+            web.evaluateJavaScript("window.vw && (vw.fps = \(Int(fps)))")
+        }
         let rj = rotationJSON()
         if rj != context.coordinator.lastRotation {
             context.coordinator.lastRotation = rj
@@ -283,6 +334,9 @@ struct ModWebView: NSViewRepresentable {
         weak var web: WKWebView?
         var canControl = false
         private var sentArt = ""
+        private var sentLyrics = ""
+        private var pendingLyrics: String?
+        var lastFPS = 0.0
         private var pendingArt: String?
         var lastOptions = ""
         var lastGlass = ""
@@ -332,6 +386,21 @@ struct ModWebView: NSViewRepresentable {
             }
         }
 
+        func pushLyrics() {
+            guard let web = web else { return }
+            let mon = LyricsMonitor.shared
+            let l = mon.lyrics
+            let off = mon.offset
+            let key = (l?.trackID ?? "") + "|" + String(l?.lines.count ?? 0) + "|" + String(off)
+            guard key != sentLyrics, pendingLyrics != key else { return }
+            pendingLyrics = key
+            let arg = l.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "null"
+            web.evaluateJavaScript("window.vw ? (vw._lyrics(\(arg), \(off)), 1) : 0") { [weak self] r, _ in
+                self?.pendingLyrics = nil
+                if (r as? NSNumber)?.intValue == 1 { self?.sentLyrics = key }
+            }
+        }
+
         func attach(_ w: WKWebView) {
             web = w
             let secs = max(0.5, SettingsStore.shared.perf.glassFeedSeconds)
@@ -349,7 +418,16 @@ struct ModWebView: NSViewRepresentable {
                         .flatMap { String(data: $0, encoding: .utf8) } ?? "null"
                     web.evaluateJavaScript("window.vw && vw._update({system:\(s),paused:\(paused),media:\(mj)})")
                     self.pushArtwork()
+                    self.pushLyrics()
                 }
+                .store(in: &bag)
+            LyricsMonitor.shared.$lyrics
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.pushLyrics() }
+                .store(in: &bag)
+            LyricsMonitor.shared.$offset
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.pushLyrics() }
                 .store(in: &bag)
             NowPlayingMonitor.shared.$artwork
                 .receive(on: DispatchQueue.main)
@@ -368,6 +446,7 @@ struct ModLayerView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var library: ModLibrary
     let layer: ModLayer
+    var backdrop: BackdropModel? = nil
 
     var body: some View {
         GeometryReader { geo in
@@ -397,7 +476,7 @@ struct ModLayerView: View {
         // (same centre), so a rotated page, or a mod that rotates itself, has room to draw.
         let m = fill ? CGFloat(0) : CGFloat(rot.margin(w: Double(bw), h: Double(bh)))
         ZStack {
-            if let p = panel { GlassBackground(cfg: p).frame(width: w, height: h) }
+            if let p = panel { GlassBackground(cfg: p, backdrop: backdrop).frame(width: w, height: h) }
             ModWebView(mod: mod, instance: inst,
                        origin: CGPoint(x: cx - bw / 2 - m, y: cy - bh / 2 - m),
                        screenSize: size,

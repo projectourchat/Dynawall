@@ -5,7 +5,6 @@ import AppKit
 struct PerformanceSettingsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var optimizer = VideoOptimizer.shared
-    @State private var cacheText = ""
 
     var body: some View {
         ScrollView {
@@ -28,14 +27,24 @@ struct PerformanceSettingsView: View {
                         ForEach(["back", "front"], id: \.self) { role in
                             jobRow(role)
                         }
-                        HStack {
-                            Text(cacheText).font(.caption).foregroundColor(.secondary)
-                            Spacer()
-                            Button("Clear optimized cache") {
-                                optimizer.clearCache(keeping: Set(WallpaperController.activeFiles))
-                                refreshCache()
-                            }
+                    }.padding(6)
+                }
+
+                cacheBox
+
+                GroupBox(label: Text("Smoothness while using the app").font(.headline)) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Glass blur", selection: $store.perf.glassLive) {
+                            Text("Snapshot (light, recommended)").tag(false)
+                            Text("Live blur (heavy: re-blurs every video frame)").tag(true)
                         }
+                        Picker("Mod animation speed", selection: $store.perf.modFPS) {
+                            Text("15 fps (lowest load)").tag(15.0)
+                            Text("30 fps (recommended)").tag(30.0)
+                            Text("60 fps").tag(60.0)
+                        }
+                        Text("Mods draw at most this many frames per second. Glass text and panels use a blurred snapshot of the wallpaper that refreshes every few seconds, instead of a live blur.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
 
@@ -57,16 +66,60 @@ struct PerformanceSettingsView: View {
                             Text("Every 15 seconds").tag(15.0)
                             Text("Every 60 seconds").tag(60.0)
                         }
-                        Picker("Glass text backdrop refresh", selection: $store.perf.glassFeedSeconds) {
-                            Text("Every 0.5 s (smoothest)").tag(0.5)
-                            Text("Every 1.5 s").tag(1.5)
-                            Text("Every 4 s").tag(4.0)
+                        Picker("Glass backdrop refresh", selection: $store.perf.glassFeedSeconds) {
+                            Text("Every 1.5 s (smoothest)").tag(1.5)
+                            Text("Every 3 s").tag(3.0)
+                            Text("Every 6 s").tag(6.0)
                         }
                     }.padding(6)
                 }
             }.padding(20)
         }
-        .onAppear(perform: refreshCache)
+        .onAppear { optimizer.refreshCache() }
+    }
+
+    // MARK: cache
+
+    private static func size(_ b: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: b, countStyle: .file)
+    }
+
+    private var cacheBox: some View {
+        let active = Set(WallpaperController.activeFiles.map { $0.standardizedFileURL.path })
+        let info = optimizer.cache
+        let unused = info.entries.filter { !active.contains($0.url.standardizedFileURL.path) }
+        return GroupBox(label: Text("Optimized cache").font(.headline)) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(info.entries.isEmpty ? "Empty" : "\(Self.size(info.bytes)) in \(info.entries.count) file\(info.entries.count == 1 ? "" : "s")")
+                        .font(.system(.body, design: .rounded)).bold()
+                    Spacer()
+                    Button("Show in Finder") { NSWorkspace.shared.open(optimizer.cacheDir) }
+                }
+                if info.entries.isEmpty {
+                    Text("Nothing is cached yet. Videos that are already efficient are played as they are and don't use any space.")
+                        .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(info.entries) { e in
+                    HStack {
+                        Text(e.name).font(.caption).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        if active.contains(e.url.standardizedFileURL.path) {
+                            Text("in use").font(.caption).foregroundColor(.green)
+                        }
+                        Text(Self.size(e.bytes)).font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                HStack {
+                    Button("Remove unused (\(Self.size(unused.reduce(0) { $0 + $1.bytes })))") {
+                        optimizer.clearCache(keeping: Set(WallpaperController.activeFiles))
+                    }.disabled(unused.isEmpty)
+                    Button("Re-optimize current videos") { WallpaperController.shared?.reoptimizeAll() }
+                }
+                Text("Files that are playing right now can't be deleted. \"Re-optimize\" encodes them again with the current settings, then removes the old copies.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.padding(6)
+        }
     }
 
     @ViewBuilder private func jobRow(_ role: String) -> some View {
@@ -83,10 +136,5 @@ struct PerformanceSettingsView: View {
         } else if let n = optimizer.notes[role] {
             Text("\(name): \(n)").font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func refreshCache() {
-        let mb = Double(optimizer.cacheBytes()) / 1_048_576
-        cacheText = String(format: "Cache: %.0f MB", mb)
     }
 }

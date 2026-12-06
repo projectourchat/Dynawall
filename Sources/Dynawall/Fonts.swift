@@ -28,6 +28,9 @@ final class FontLibrary: ObservableObject {
 
     let dir: URL
     private var b64: [URL: String] = [:]
+    private var cssCache: [String: String] = [:]
+    private var importedSet: Set<String> = []
+    private var availableSet: Set<String> = []
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -58,6 +61,9 @@ final class FontLibrary: ObservableObject {
         var set = Set(NSFontManager.shared.availableFontFamilies)
         for f in fonts { for fam in f.families { set.insert(fam) } }
         allFamilies = set.sorted { $0.lowercased() < $1.lowercased() }
+        availableSet = Set(allFamilies.map { $0.lowercased() })
+        importedSet = Set(fonts.flatMap { $0.faces.map { $0.family.lowercased() } })
+        cssCache.removeAll()
     }
 
     private static func readFaces(_ u: URL) -> [FontFace] {
@@ -121,12 +127,12 @@ final class FontLibrary: ObservableObject {
     // MARK: queries
 
     func isImported(_ family: String) -> Bool {
-        fonts.contains { $0.faces.contains { $0.family.caseInsensitiveCompare(family) == .orderedSame } }
+        importedSet.contains(family.lowercased())
     }
 
     /// True if the family can be used right now (installed on the Mac, or imported here).
     func isAvailable(_ family: String) -> Bool {
-        allFamilies.contains { $0.caseInsensitiveCompare(family) == .orderedSame }
+        availableSet.contains(family.lowercased())
     }
 
     // MARK: web (mods)
@@ -135,6 +141,9 @@ final class FontLibrary: ObservableObject {
     func webCSS(for families: [String]) -> String {
         let wanted = Set(families.map { $0.lowercased() })
         guard !wanted.isEmpty else { return "" }
+        // The CSS holds the whole font file as base64, so build it once per set of families, not on every settings change.
+        let cacheKey = wanted.sorted().joined(separator: ",")
+        if let hit = cssCache[cacheKey] { return hit }
         var css = ""
         for f in fonts {
             let ext = f.file.pathExtension.lowercased()
@@ -152,6 +161,7 @@ final class FontLibrary: ObservableObject {
                 css += "src:url(data:\(mime);base64,\(data)) format(\"\(fmt)\");}\n"
             }
         }
+        cssCache[cacheKey] = css
         return css
     }
 
@@ -258,5 +268,58 @@ struct FontsSettingsView: View {
             loadDroppedURLs(providers) { urls in library.report(library.importFonts(from: urls)) }
             return true
         }
+    }
+}
+
+/// A light replacement for a Picker with hundreds of rows. A menu-style Picker builds (and re-diffs) every font row on
+/// every settings change; this builds the list only while the popover is open.
+struct FontPicker: View {
+    let title: String
+    let systemLabel: String
+    @Binding var selection: String
+    @ObservedObject var fonts = FontLibrary.shared
+    @State private var open = false
+    @State private var query = ""
+
+    var body: some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button(action: { open = true }) {
+                Text(selection.isEmpty ? systemLabel : selection).lineLimit(1)
+            }
+            .popover(isPresented: $open, arrowEdge: .bottom) { list }
+        }
+    }
+
+    private var list: some View {
+        VStack(spacing: 6) {
+            TextField("Search fonts", text: $query).textFieldStyle(RoundedBorderTextFieldStyle())
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    row("", systemLabel)
+                    ForEach(filtered, id: \.self) { f in row(f, fonts.isImported(f) ? "★ \(f)" : f) }
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 260, height: 340)
+    }
+
+    private var filtered: [String] {
+        query.isEmpty ? fonts.allFamilies : fonts.allFamilies.filter { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func row(_ value: String, _ label: String) -> some View {
+        Button(action: { selection = value; open = false }) {
+            HStack {
+                Text(label)
+                Spacer()
+                if selection == value { Image(systemName: "checkmark") }
+            }
+            .contentShape(Rectangle())
+            .padding(.vertical, 3).padding(.horizontal, 6)
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
