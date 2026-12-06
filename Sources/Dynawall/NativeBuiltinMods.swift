@@ -185,16 +185,19 @@ private struct NeonClockView: View {
     @State private var now = Date()
     private let timer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
 
-    private static let fmt: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
-    }()
+    private static let fmt = DateFormatter()
+
+    /// Plain function (not inside the ViewBuilder body) so the formatter can be configured with statements.
+    private static func formatted(_ d: Date, _ format: String) -> String {
+        if fmt.dateFormat != format { fmt.dateFormat = format }
+        return fmt.string(from: d)
+    }
 
     var body: some View {
         let color = ctx.color("color", default: Color(hex: "#A0E0FF"))
         let glow = ctx.number("glow", default: 0.7)
         let format = ctx.string("format", default: "HH:mm:ss")
-        let f = DateFormatter(); f.dateFormat = format
-        let text = f.string(from: now)
+        let text = Self.formatted(now, format)
 
         ZStack {
             if let g = ctx.glass, g.isOn {
