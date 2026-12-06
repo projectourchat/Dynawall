@@ -3,7 +3,7 @@ By **Neoblizz7x**.
 
 > **Native glass & native mods (2025/2026 refactor)**  
 > All frosted glass now uses the macOS 14+ WindowServer single-pass backdrop pipeline (`NSVisualEffectView`).  
-> The six built-in mods are pure SwiftUI / Canvas / system-material widgets.  
+> The built-in mods (Player Card, Neon Clock, Ports Inspector) are pure SwiftUI / Canvas / system-material widgets.  
 > The legacy WKWebView mod renderer, BackdropModel snapshot path, and CIGaussianBlur glass fallback have been removed.
 
 Layer stack, bottom to top:
@@ -42,6 +42,14 @@ Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 - **Smoother app, lighter glass.** Glass text and panels used a live blur (NSVisualEffectView), which WindowServer re-computes for every video frame; with several glass widgets this starves the rest of the UI. It now shows a blurred snapshot of the wallpaper that refreshes every few seconds (Settings > Performance, "Live blur" brings the old behaviour back). Settings writes are debounced, the font picker is built only when opened, imported-font CSS is cached, the audio FFT runs off the main thread, and now-playing polling is slower and no longer re-publishes the position every second.
 
 ## Mods
+**Built-in mods:** Player Card, Neon Clock, Ports Inspector. In Settings > Mods the *Active mods* list shows one line per mod; the arrow on the right opens its properties.
+
+**Player Card** (timeline, time, lyrics and visualizer all work from the live position of the song):
+- *Show on card*: tick or untick thumbnail, title, artist, timeline, time numbers, lyrics, visualizer.
+- *Timeline style*: straight or wave. *Text*: opacity, native frosted text and native frosted symbols (Frosted / Bright / Liquid).
+- *Lyrics*: in the card, or a separate card above / below it; the frosted blur box around the separate lyrics can be switched off. Give the mod enough height (about 190 px, more for a separate lyrics card).
+- *Audio visualizer*: bars around the thumbnail that react to the audio: default, bass only or treble only (needs an audio source in Settings > Audio).
+
 Import via Settings > Mods (button, or drag a `.dymod` / `.vwmod` / `.zip` / folder onto the tab).
 Share a mod with **Export…** next to it in the library: it writes a `.dymod` (a zip with `manifest.json` at its root). `.vwmod` files from VideoWallpaper keep importing.
 Mods live in `~/Library/Application Support/Dynawall/Mods/<id>/`.

@@ -62,7 +62,7 @@ struct ModsSettingsView: View {
                             Text("None yet. Add one from the library above.").foregroundColor(.secondary)
                         }
                         ForEach($store.mods) { $m in
-                            ModInstanceEditor(inst: $m, mod: library.mod(m.modID)) {
+                            ModInstanceRow(inst: $m, mod: library.mod(m.modID)) {
                                 store.mods.removeAll { $0.id == m.id }
                             }
                             Divider()
@@ -129,6 +129,36 @@ struct ModsSettingsView: View {
     }
 }
 
+/// One line per active mod: just its name and a button on the right that shows / hides its properties.
+struct ModInstanceRow: View {
+    @Binding var inst: ModInstance
+    let mod: InstalledMod?
+    var onRemove: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(mod?.manifest.name ?? "Missing mod: \(inst.modID)").font(.headline)
+                Spacer()
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help(expanded ? "Hide properties" : "Show properties")
+            }
+            if expanded {
+                ModInstanceEditor(inst: $inst, mod: mod, onRemove: onRemove)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+}
+
 struct ModInstanceEditor: View {
     @Binding var inst: ModInstance
     let mod: InstalledMod?
@@ -138,7 +168,7 @@ struct ModInstanceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Toggle(mod?.manifest.name ?? "Missing mod: \(inst.modID)", isOn: $inst.enabled).font(.headline)
+                Toggle("Enabled", isOn: $inst.enabled)
                 Spacer()
                 Button("Remove", action: onRemove)
             }
@@ -153,21 +183,7 @@ struct ModInstanceEditor: View {
                 row("Height", $inst.h, 60...1400)
             }
             row("Opacity", $inst.opacity, 0.1...1)
-            DisclosureGroup("Rotation") {
-                VStack(alignment: .leading, spacing: 6) {
-                    row("X tilt", rotBinding(\.x), -180...180)
-                    row("Y turn", rotBinding(\.y), -180...180)
-                    row("Z spin", rotBinding(\.z), -180...180)
-                    row("Depth", rotBinding(\.perspective), 200...3000)
-                    row("Extra room", rotBinding(\.room), 0...600)
-                    HStack {
-                        Text("The mod's box grows by itself so rotated content is never cut off. \"Extra room\" adds more.")
-                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Button("Reset") { inst.rot = nil }.disabled(inst.rot == nil)
-                    }
-                }.padding(.top, 4)
-            }
+            RotationControls(rot: $inst.rot, base: mod?.manifest.rotation)
             if let m = mod {
                 let missing = (m.manifest.fonts ?? []).filter { !fontLib.isAvailable($0) }
                 if !missing.isEmpty {
@@ -182,23 +198,62 @@ struct ModInstanceEditor: View {
             GlassControls(glass: $inst.glass, defaultPadding: 0)
             if let opts = mod?.manifest.options, !opts.isEmpty {
                 Text("Options").font(.subheadline).padding(.top, 4)
-                ForEach(opts) { OptionControl(opt: $0, values: $inst.options) }
+                ForEach(Array(visibleRows(opts).enumerated()), id: \.offset) { _, row in
+                    if let h = row.header {
+                        Text(h).font(.caption).bold().foregroundColor(.secondary).padding(.top, 6)
+                    }
+                    OptionControl(opt: row.opt, values: $inst.options)
+                }
+                if opts.contains(where: { $0.id == "showVisualizer" }) {
+                    Text("The audio visualizer needs a source: Settings > Audio.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
         }
     }
 
-    private func row(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>) -> some View {
-        HStack { Text(label).frame(width: 60, alignment: .leading); Slider(value: v, in: r) }
+    // MARK: option visibility
+
+    private func text(of v: Scalar?) -> String {
+        switch v {
+        case .b(let b)?: return b ? "true" : "false"
+        case .s(let s)?: return s
+        case .n(let n)?: return n == n.rounded() ? String(Int(n)) : String(n)
+        case nil: return ""
+        }
     }
 
-    /// Edits this instance's rotation, starting from the manifest's default the first time it is touched.
-    private func rotBinding(_ kp: WritableKeyPath<ModRotation, Double>) -> Binding<Double> {
-        Binding(get: { (inst.rot ?? mod?.manifest.rotation ?? ModRotation())[keyPath: kp] },
-                set: { v in
-                    var r = inst.rot ?? mod?.manifest.rotation ?? ModRotation()
-                    r[keyPath: kp] = v
-                    inst.rot = r
-                })
+    /// `showIf`: "key" / "key=value", joined with "&" (all) and "|" (any).
+    private func isVisible(_ o: ModOption, _ all: [ModOption]) -> Bool {
+        guard let cond = o.showIf, !cond.isEmpty else { return true }
+        return cond.split(separator: "|").contains { group in
+            group.split(separator: "&").allSatisfy { clause in
+                let parts = clause.split(separator: "=", maxSplits: 1).map(String.init)
+                let key = parts[0].trimmingCharacters(in: .whitespaces)
+                let want = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : "true"
+                let cur = inst.options[key] ?? all.first(where: { $0.id == key })?.def
+                return text(of: cur) == want
+            }
+        }
+    }
+
+    /// The options to show, each with the section heading to print above it (when a new section starts).
+    private func visibleRows(_ opts: [ModOption]) -> [(opt: ModOption, header: String?)] {
+        var section: String? = nil
+        var printed: String? = nil
+        var out: [(opt: ModOption, header: String?)] = []
+        for o in opts {
+            if let s = o.section { section = s }
+            guard isVisible(o, opts) else { continue }
+            var header: String? = nil
+            if section != printed { header = section; printed = section }
+            out.append((opt: o, header: header))
+        }
+        return out
+    }
+
+    private func row(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>) -> some View {
+        HStack { Text(label).frame(width: 60, alignment: .leading); Slider(value: v, in: r) }
     }
 }
 
@@ -237,6 +292,19 @@ struct OptionControl: View {
             }
         case "bool":
             Toggle(label, isOn: bool)
+        case "choice":
+            let items = (opt.choices ?? []).map { c -> (value: String, title: String) in
+                let p = c.split(separator: "|", maxSplits: 1).map(String.init)
+                return (value: p[0], title: p.count > 1 ? p[1] : p[0].capitalized)
+            }
+            let picker = Picker(label, selection: str) {
+                ForEach(items, id: \.value) { Text($0.title).tag($0.value) }
+            }
+            if items.count <= 3 {
+                picker.pickerStyle(.segmented)
+            } else {
+                picker
+            }
         case "font":
             HStack {
                 FontPicker(title: label, systemLabel: "Mod default", selection: str)

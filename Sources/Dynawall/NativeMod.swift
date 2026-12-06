@@ -19,10 +19,18 @@ enum ModPermission: String, Codable, CaseIterable {
 struct ModOptionDescriptor: Identifiable {
     let id: String
     let label: String
-    let type: String          // "color" | "number" | "bool" | "text"
+    let type: String          // "color" | "number" | "bool" | "text" | "choice"
     var def: Scalar? = nil
     var min: Double? = nil
     var max: Double? = nil
+    var choices: [String]? = nil   // "value" or "value|Label"
+    var showIf: String? = nil      // see ModOption.showIf
+    var section: String? = nil     // heading in Settings
+
+    var asOption: ModOption {
+        ModOption(id: id, label: label, type: type, def: def, min: min, max: max,
+                  choices: choices, showIf: showIf, section: section)
+    }
 }
 
 // MARK: - Context delivered to every native mod
@@ -32,18 +40,63 @@ struct NowPlayingInfo {
     var artist: String?
     var album: String?
     var artwork: NSImage?
-    var progress: Double?     // 0…1
+    var progress: Double?     // 0…1 at the moment of `stamp`
     var duration: Double?
     var isPlaying: Bool
-    var position: Double?
+    var position: Double?     // seconds at the moment of `stamp`
+    var rate: Double = 1      // playback speed
+    var stamp: Date = Date()  // when `position` was true
+
+    /// The monitor only republishes the position when it jumps, so anything that draws a clock
+    /// has to extrapolate from `stamp`. Call this from a TimelineView.
+    func position(at date: Date) -> Double {
+        let base = position ?? 0
+        guard isPlaying else { return base }
+        let p = base + max(0, date.timeIntervalSince(stamp)) * rate
+        if let d = duration, d > 0 { return min(d, p) }
+        return p
+    }
 }
 
+/// Synced lyrics for the current track. Times are kept so a view can find the right line for ANY moment
+/// (the host does not re-render every frame).
 struct LyricsSnapshot {
-    var lines: [String]
-    var currentIndex: Int
-    var current: String?
-    var previous: String?
-    var next: String?
+    var lines: [String] = []
+    var times: [Double] = []
+    var synced = false
+    var state = "idle"          // LyricsMonitor.state
+    var offset: Double = 0      // seconds, positive = lines appear earlier
+
+    /// Index of the line that is current at `position` seconds, or -1 before the first line.
+    func index(at position: Double) -> Int {
+        guard synced, !times.isEmpty else { return -1 }
+        let p = position + offset
+        var idx = -1
+        for i in 0..<times.count {
+            if times[i] <= p { idx = i } else { break }
+        }
+        return idx
+    }
+
+    func window(at position: Double) -> (prev: String, cur: String, next: String) {
+        let i = index(at: position)
+        let prev = (i > 0 && i - 1 < lines.count) ? lines[i - 1] : ""
+        let cur = (i >= 0 && i < lines.count) ? lines[i] : ""
+        let next = (i + 1 >= 0 && i + 1 < lines.count) ? lines[i + 1] : ""
+        return (prev, cur, next)
+    }
+
+    /// What to show while there is no current line.
+    var placeholder: String {
+        switch state {
+        case "searching": return "Searching lyrics…"
+        case "none": return "No lyrics found"
+        case "instrumental": return "♪ Instrumental ♪"
+        case "plain": return "These lyrics have no timing"
+        case "ad": return "Ad"
+        default: return "♪"
+        }
+    }
 }
 
 struct ModContext {
@@ -102,10 +155,7 @@ final class NativeModRegistry {
     private init() {
         // Built-in native mods
         register(PlayerCardMod.self)
-        register(LyricsMod.self)
         register(NeonClockMod.self)
-        register(ParticlesMod.self)
-        register(AudioVisualizerMod.self)
         register(PortsInspectorMod.self)
     }
 

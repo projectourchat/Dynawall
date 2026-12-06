@@ -86,6 +86,7 @@ struct WidgetEditor: View {
                                               set: { item.fontName = $0.isEmpty ? nil : $0 }))
                 Button("Import…") { fonts.pickAndImport() }
             }
+            RotationControls(rot: $item.rot)
             GlassControls(glass: $item.glass, defaultPadding: 22)
         }
     }

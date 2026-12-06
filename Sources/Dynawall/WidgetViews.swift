@@ -12,6 +12,7 @@ struct WidgetLayerView: View {
             ZStack {
                 ForEach(store.widgets) { item in
                     WidgetView(item: item)
+                        .dyRotated(item.rot)
                         .position(x: geo.size.width * CGFloat(item.x),
                                   y: geo.size.height * CGFloat(item.y))
                 }

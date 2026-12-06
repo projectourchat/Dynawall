@@ -25,6 +25,7 @@ struct WidgetItem: Codable, Identifiable, Equatable {
     var colorHex: String = "#FFFFFF"
     var fontName: String? = nil
     var glass: GlassConfig? = nil
+    var rot: ModRotation? = nil     // X / Y / Z rotation
 }
 
 final class SettingsStore: ObservableObject {

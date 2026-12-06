@@ -27,7 +27,7 @@ enum Scalar: Codable, Equatable {
     }
 }
 
-/// type: "color" | "number" | "bool" | "text"
+/// type: "color" | "number" | "bool" | "text" | "choice" | "font"
 struct ModOption: Codable, Identifiable {
     var id: String
     var label: String?
@@ -35,8 +35,15 @@ struct ModOption: Codable, Identifiable {
     var def: Scalar?
     var min: Double?
     var max: Double?
+    /// "choice" options: each entry is "value" or "value|Label shown in Settings".
+    var choices: [String]?
+    /// Only show this option when the condition holds. "key=value" (or just "key" for a true toggle);
+    /// "a=1&b=2" = all of them, "a=1|b=2" = any of them.
+    var showIf: String?
+    /// Heading in Settings. Options after it without their own section stay under it.
+    var section: String?
     var defaultValue: Scalar { def ?? .s("") }
-    enum CodingKeys: String, CodingKey { case id, label, type, def = "default", min, max }
+    enum CodingKeys: String, CodingKey { case id, label, type, def = "default", min, max, choices, showIf, section }
 }
 
 /// 3D rotation of a mod, in degrees. Kept for settings compatibility; native mods may ignore rotation.

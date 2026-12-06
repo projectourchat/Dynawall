@@ -1,14 +1,20 @@
 // Dynawall · by Neoblizz7x
-// Built-in mods are now pure native (see NativeBuiltinMods.swift).
+// Built-in mods are pure native (see PlayerCardMod.swift and NativeBuiltinMods.swift).
 // This file only seeds lightweight manifests so ModLibrary / settings
 // still list them; no HTML/JS is written.
 
 import Foundation
 
 extension ModLibrary {
-    /// Ensures the six native built-in mods appear in the library list.
+    /// Ensures the built-in native mods (Player Card, Neon Clock, Ports Inspector) appear in the library list
+    /// and removes the ones that no longer ship (Lyrics, Particles, Audio Visualizer).
     func installBuiltins() {
         let fm = FileManager.default
+        let gone = Set(BuiltinMods.retiredIDs)
+        for id in gone { try? fm.removeItem(at: modsDir.appendingPathComponent(id, isDirectory: true)) }
+        if SettingsStore.shared.mods.contains(where: { gone.contains($0.modID) }) {
+            SettingsStore.shared.mods.removeAll { gone.contains($0.modID) }
+        }
         for m in BuiltinMods.manifests {
             let dir = modsDir.appendingPathComponent(m.id, isDirectory: true)
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -25,26 +31,19 @@ extension ModLibrary {
 }
 
 enum BuiltinMods {
+    /// Built-ins of older versions that no longer ship. They are removed from the library and from the
+    /// active list the next time Dynawall starts.
+    static let retiredIDs = ["vw.lyrics-view", "vw.particle-field", "vw.audio-visualizer"]
+
     static var manifests: [ModManifest] {
         [
             ModManifest(
-                id: "vw.player-card", name: "Player Card", author: "Neoblizz7x",
-                version: "2.0", description: "Native now-playing card with system glass.",
-                width: 360, height: 120, permissions: ["media"],
-                options: [
-                    ModOption(id: "compact", label: "Compact", type: "bool", def: .b(false)),
-                    ModOption(id: "hideIdle", label: "Hide when idle", type: "bool", def: .b(true)),
-                    ModOption(id: "accent", label: "Accent", type: "color", def: .s("#FFFFFF"))
-                ]
-            ),
-            ModManifest(
-                id: "vw.lyrics-view", name: "Lyrics", author: "Neoblizz7x",
-                version: "2.0", description: "Native synced lyrics with vibrancy.",
-                width: 480, height: 200, permissions: ["media"],
-                options: [
-                    ModOption(id: "accent", label: "Active color", type: "color", def: .s("#FFFFFF")),
-                    ModOption(id: "dim", label: "Dim others", type: "number", def: .n(0.35), min: 0, max: 1)
-                ]
+                id: PlayerCardMod.id, name: "Player Card", author: "Neoblizz7x",
+                version: "3.0",
+                description: "Now-playing card: timeline (straight or wave), time, lyrics, frosted text, audio visualizer.",
+                width: Double(PlayerCardMod.defaultSize.width), height: Double(PlayerCardMod.defaultSize.height),
+                permissions: ["media", "audio"],
+                options: PlayerCardMod.optionsSchema.map(\.asOption)
             ),
             ModManifest(
                 id: "vw.neon-hud-clock", name: "Neon Clock", author: "Neoblizz7x",
@@ -54,26 +53,6 @@ enum BuiltinMods {
                     ModOption(id: "format", label: "Format", type: "text", def: .s("HH:mm:ss")),
                     ModOption(id: "glow", label: "Glow", type: "number", def: .n(0.7), min: 0, max: 1),
                     ModOption(id: "color", label: "Color", type: "color", def: .s("#A0E0FF"))
-                ]
-            ),
-            ModManifest(
-                id: "vw.particle-field", name: "Particles", author: "Neoblizz7x",
-                version: "2.0", description: "Lightweight particle field at 60 fps.",
-                width: 500, height: 400,
-                options: [
-                    ModOption(id: "count", label: "Count", type: "number", def: .n(60), min: 10, max: 200),
-                    ModOption(id: "speed", label: "Speed", type: "number", def: .n(1), min: 0.2, max: 3),
-                    ModOption(id: "color", label: "Color", type: "color", def: .s("#88CCFF"))
-                ]
-            ),
-            ModManifest(
-                id: "vw.audio-visualizer", name: "Audio Visualizer", author: "Neoblizz7x",
-                version: "2.0", description: "Real-time FFT visualizer with system glass.",
-                width: 480, height: 160, permissions: ["audio"],
-                options: [
-                    ModOption(id: "style", label: "Style", type: "text", def: .s("bars")),
-                    ModOption(id: "color", label: "Color", type: "color", def: .s("#5CE1FF")),
-                    ModOption(id: "mirror", label: "Mirror", type: "bool", def: .b(true))
                 ]
             ),
             ModManifest(
