@@ -1,6 +1,10 @@
-# Dynawall (macOS 11+)
+# Dynawall (macOS 14+)
 By **Neoblizz7x**.
 
+> **Native glass & native mods (2025/2026 refactor)**  
+> All frosted glass now uses the macOS 14+ WindowServer single-pass backdrop pipeline (`NSVisualEffectView`).  
+> The six built-in mods are pure SwiftUI / Canvas / system-material widgets.  
+> The legacy WKWebView mod renderer, BackdropModel snapshot path, and CIGaussianBlur glass fallback have been removed.
 
 Layer stack, bottom to top:
 1. Background video (looping, muted)

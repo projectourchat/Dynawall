@@ -1,10 +1,13 @@
-// swift-tools-version:5.5
+// swift-tools-version:5.9
 import PackageDescription
 
 let package = Package(
     name: "Dynawall",
-    platforms: [.macOS(.v11)],
+    platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "Dynawall", path: "Sources/Dynawall")
+        .executableTarget(
+            name: "Dynawall",
+            path: "Sources/Dynawall"
+        )
     ]
 )

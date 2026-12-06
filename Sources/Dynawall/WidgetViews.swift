@@ -6,13 +6,12 @@ import Combine
 /// and IN FRONT of the background video.
 struct WidgetLayerView: View {
     @ObservedObject var store: SettingsStore
-    var backdrop: BackdropModel? = nil
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 ForEach(store.widgets) { item in
-                    WidgetView(item: item, backdrop: backdrop)
+                    WidgetView(item: item)
                         .position(x: geo.size.width * CGFloat(item.x),
                                   y: geo.size.height * CGFloat(item.y))
                 }
@@ -44,7 +43,6 @@ struct TickingText: View {
 
 struct WidgetView: View {
     let item: WidgetItem
-    var backdrop: BackdropModel? = nil
     @State private var now = Date()
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -77,7 +75,7 @@ struct WidgetView: View {
         let panel = g.flatMap { $0.panel ? $0 : nil }
         return Group {
             if let g = g {
-                GlassGlyphs(cfg: g, text: string, font: font, edgeWidth: max(1, CGFloat(item.size) * 0.01), backdrop: backdrop)
+                GlassGlyphs(cfg: g, text: string, font: font, edgeWidth: max(1, CGFloat(item.size) * 0.01))
             } else {
                 Text(string)
                     .font(font)
@@ -88,7 +86,7 @@ struct WidgetView: View {
         .opacity(item.opacity)
         .padding(panel.map { CGFloat($0.padding) } ?? 0)
         .background(Group {
-            if let p = panel { GlassBackground(cfg: p, backdrop: backdrop) }
+            if let p = panel { GlassBackground(cfg: p) }
         })
         .onReceive(timer) { d in if text(at: d) != string { now = d } }   // redraw only when the text changes
     }

@@ -91,7 +91,6 @@ final class WallpaperWindow: NSWindow {
     let modsBG: NSHostingView<ModLayerView>
     let modsMid: NSHostingView<ModLayerView>
     let modsTop: NSHostingView<ModLayerView>
-    let backdrop: BackdropModel
 
     var onOcclusion: (() -> Void)?
     private var occlusionKnown = false
@@ -101,12 +100,10 @@ final class WallpaperWindow: NSWindow {
     var covered: Bool { occlusionKnown && !occlusionState.contains(.visible) }
 
     init(screen: NSScreen, store: SettingsStore) {
-        let bd = BackdropModel()
-        backdrop = bd
-        widgets = NSHostingView(rootView: WidgetLayerView(store: store, backdrop: bd))
-        modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background, backdrop: bd))
-        modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle, backdrop: bd))
-        modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top, backdrop: bd))
+        widgets = NSHostingView(rootView: WidgetLayerView(store: store))
+        modsBG = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .background))
+        modsMid = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .middle))
+        modsTop = NSHostingView(rootView: ModLayerView(store: store, library: .shared, layer: .top))
         screenRef = screen
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
@@ -196,7 +193,6 @@ final class WallpaperController {
             if perf != self.lastPerf {
                 let reencode = perf.quality != self.lastPerf.quality || perf.codec != self.lastPerf.codec
                 let tint = perf.tintSyncSeconds != self.lastPerf.tintSyncSeconds
-                if perf.glassFeedSeconds != self.lastPerf.glassFeedSeconds { self.windows.forEach { $0.backdrop.restartTimer() } }
                 self.lastPerf = perf
                 self.refreshPlayback()
                 if tint { DesktopSync.shared.reschedule() }
@@ -238,7 +234,7 @@ final class WallpaperController {
         VideoOptimizer.shared.resolve(url: u, role: "back", isForeground: false, key: "none", amount: 0, perf: perf, force: force) { [weak self] r in
             guard let self = self else { return }
             self.current["back"] = r
-            self.windows.forEach { $0.back.load(r.url); $0.backdrop.invalidate() }
+            self.windows.forEach { $0.back.load(r.url); }
             Self.activeFiles = self.current.values.map { $0.url }
             if force { VideoOptimizer.shared.clearCache(keeping: Set(Self.activeFiles)) }
         }

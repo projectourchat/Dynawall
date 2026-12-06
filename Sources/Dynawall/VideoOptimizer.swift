@@ -17,17 +17,12 @@ struct PerfSettings: Codable, Equatable {
     var pauseInLowPower = true
     /// How often the menu bar tint follows the wallpaper. 0 = off.
     var tintSyncSeconds: Double = 5
-    /// How often web-mod glass backdrops (snapshot of the wallpaper) are refreshed.
-    /// Native widgets ignore this – they use system NSVisualEffectView / WindowServer.
-    var glassFeedSeconds: Double = 3
-    /// Kept for settings compatibility. Native glass is always system-live.
-    var glassLive = true
-    /// Frame-rate cap for mods' requestAnimationFrame (15 / 30 / 60).
+    /// Frame-rate cap for particle / visualizer mods (15 / 30 / 60).
     var modFPS: Double = 30
 
     init() {}
     enum CodingKeys: String, CodingKey {
-        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, glassFeedSeconds, glassLive, modFPS
+        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, modFPS
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -37,8 +32,6 @@ struct PerfSettings: Codable, Equatable {
         pauseOnBattery = try c.decodeIfPresent(Bool.self, forKey: .pauseOnBattery) ?? false
         pauseInLowPower = try c.decodeIfPresent(Bool.self, forKey: .pauseInLowPower) ?? true
         tintSyncSeconds = try c.decodeIfPresent(Double.self, forKey: .tintSyncSeconds) ?? 5
-        glassFeedSeconds = try c.decodeIfPresent(Double.self, forKey: .glassFeedSeconds) ?? 3
-        glassLive = try c.decodeIfPresent(Bool.self, forKey: .glassLive) ?? true
         modFPS = try c.decodeIfPresent(Double.self, forKey: .modFPS) ?? 30
     }
 }

@@ -6,8 +6,9 @@ import Combine
 /// Turns raw mono samples into 64 log-spaced spectrum bands + level/bass/mid/treble, ~30 times per second.
 final class AudioAnalyzer: ObservableObject {
     static let shared = AudioAnalyzer()
-    @Published var json: String? = nil     // sent to mods as vw.audio
+    @Published var json: String? = nil     // legacy JSON for any remaining consumers
     @Published var level: Float = 0
+    @Published var bands: [Float] = Array(repeating: 0, count: 64)
 
     private let n = 2048
     private let bandCount = 64
@@ -46,6 +47,7 @@ final class AudioAnalyzer: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.json = nil
             self?.level = 0
+            self?.bands = Array(repeating: 0, count: 64)
         }
     }
 
@@ -121,6 +123,7 @@ final class AudioAnalyzer: ObservableObject {
             guard let self = self, self.timer != nil else { return }    // ignore a frame that finished after stop()
             self.json = out
             self.level = lv
+            self.bands = bands
         }
     }
 }

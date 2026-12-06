@@ -39,7 +39,7 @@ struct PerformanceSettingsView: View {
                             Text("30 fps (recommended)").tag(30.0)
                             Text("60 fps").tag(60.0)
                         }
-                        Text("Native widgets and panels use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Mods are still rate-limited to the frame rate below.")
+                        Text("All native widgets, panels, and mods use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Animation rate below applies to particle / visualizer mods.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
@@ -62,12 +62,7 @@ struct PerformanceSettingsView: View {
                             Text("Every 15 seconds").tag(15.0)
                             Text("Every 60 seconds").tag(60.0)
                         }
-                        Picker("Mod glass backdrop refresh", selection: $store.perf.glassFeedSeconds) {
-                            Text("Every 2 s").tag(2.0)
-                            Text("Every 3 s").tag(3.0)
-                            Text("Every 6 s").tag(6.0)
-                        }
-                        Text("Only used by web mods (WKWebView cannot sample the desktop). Native glass is handled entirely by WindowServer.")
+                        Text("All widgets, panels, and mods use hardware-accelerated macOS WindowServer glass (NSVisualEffectView). There is no snapshot overhead.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }

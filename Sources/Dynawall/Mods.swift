@@ -39,8 +39,7 @@ struct ModOption: Codable, Identifiable {
     enum CodingKeys: String, CodingKey { case id, label, type, def = "default", min, max }
 }
 
-/// 3D rotation of a mod, in degrees. Dynawall grows the mod's invisible box (the web view) by a margin that is big
-/// enough for the rotated page, so nothing is cut off. Every key is optional in a manifest.
+/// 3D rotation of a mod, in degrees. Kept for settings compatibility; native mods may ignore rotation.
 struct ModRotation: Codable, Equatable {
     var x: Double = 0               // tilt around the horizontal axis (top edge away from you when positive)
     var y: Double = 0               // turn around the vertical axis
