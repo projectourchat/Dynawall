@@ -19,6 +19,9 @@ struct MediaInfo: Codable, Equatable {
     var canControl: Bool        // play / pause / next / previous work
     var canSeek: Bool
     var isAd: Bool
+    /// true when the browser does not allow scripting: play state comes from the sound the browser makes and the
+    /// position is counted by Dynawall (it can drift after a seek). Lyrics still follow it; Timing can correct it.
+    var estimated: Bool = false
 }
 
 /// Cover art or video thumbnail, already downloaded and downscaled by the app, so mods need no network access.
@@ -112,8 +115,16 @@ final class NowPlayingMonitor: ObservableObject {
 
     // MARK: Polling
 
+    private var lastActivity: Bool? = nil
+
     private func poll(force: Bool = false) {
         guard !inFlight else { return }
+        // Cheap check (no osascript): when a browser starts or stops making sound, look at once instead of waiting.
+        if enabled.contains("browser"), let b = providers.first(where: { $0.id == "browser" }) as? BrowserProvider,
+           b.isRunning() {
+            let now = b.isMakingSound()
+            if now != lastActivity { lastActivity = now; nextPollAt = .distantPast }
+        }
         if !force && Date() < nextPollAt { return }
         let active = providers.filter { enabled.contains($0.id) && $0.isRunning() }
 
@@ -150,7 +161,9 @@ final class NowPlayingMonitor: ObservableObject {
             if st != self.status { self.status = st }
             self.publish(self.pick(from: all), all)
             // each poll runs osascript / browser scripting: ask less often while idle, paused or hidden
-            let gap: TimeInterval = SystemMonitor.shared.paused ? 8 : (self.media?.playing == true ? 2 : 5)
+            let estimating = self.media?.estimated == true
+            let gap: TimeInterval = SystemMonitor.shared.paused ? 8
+                : (estimating ? 2 : (self.media?.playing == true ? 2 : 5))
             self.nextPollAt = Date().addingTimeInterval(gap)
         }
     }

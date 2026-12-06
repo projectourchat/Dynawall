@@ -197,9 +197,13 @@ final class VideoOptimizer: ObservableObject {
             fps = Double(track.nominalFrameRate)
             bitrate = Double(track.estimatedDataRate)
             duration = asset.duration.seconds.isFinite ? asset.duration.seconds : 0
+            if track.hasMediaCharacteristic(.containsAlphaChannel) { alpha = true }
             for d in track.formatDescriptions {
                 let fd = d as! CMFormatDescription
                 codec = CMFormatDescriptionGetMediaSubType(fd)
+                if codec == kCMVideoCodecType_HEVCWithAlpha { alpha = true }
+                // ProRes 4444 files usually don't set ContainsAlphaChannel; their depth is 32 when they carry alpha
+                if let n = CMFormatDescriptionGetExtension(fd, extensionKey: "Depth" as CFString) as? NSNumber, n.intValue == 32 { alpha = true }
                 if let n = CMFormatDescriptionGetExtension(fd, extensionKey: "ContainsAlphaChannel" as CFString) as? NSNumber, n.boolValue { alpha = true }
                 if let n = CMFormatDescriptionGetExtension(fd, extensionKey: "BitsPerComponent" as CFString) as? NSNumber { bits = n.intValue }
                 if let t = CMFormatDescriptionGetExtension(fd, extensionKey: "TransferFunction" as CFString) as? String,
@@ -283,6 +287,37 @@ final class VideoOptimizer: ObservableObject {
         return p
     }
 
+    // MARK: transparency probe
+
+    /// Looks at a few real frames and reports whether any pixel is see-through. Header flags are not reliable
+    /// (ProRes 4444 often doesn't set one), and losing the alpha turns a cutout's transparent area black.
+    private static func probeAlpha(_ asset: AVAsset) -> Bool {
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 160, height: 160)
+        gen.requestedTimeToleranceBefore = .positiveInfinity
+        gen.requestedTimeToleranceAfter = .positiveInfinity
+        let d = asset.duration.seconds
+        let times: [Double] = (d.isFinite && d > 0) ? [0, d * 0.3, d * 0.6] : [0]
+        let w = 64, h = 64
+        for t in times {
+            guard let cg = try? gen.copyCGImage(at: CMTime(seconds: t, preferredTimescale: 600), actualTime: nil) else { continue }
+            var px = [UInt8](repeating: 255, count: w * h * 4)
+            let drawn: Bool = px.withUnsafeMutableBytes { raw in
+                guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard drawn else { continue }
+            var i = 3
+            while i < px.count { if px[i] < 250 { return true }; i += 4 }
+        }
+        return false
+    }
+
     // MARK: process
 
     private func process(url: URL, role: String, isForeground: Bool, key: String, amount: Double,
@@ -290,7 +325,10 @@ final class VideoOptimizer: ObservableObject {
         let original = { (msg: String) in OptimizedVideo(url: url, baked: false, summary: msg) }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { return original("No video track found.") }
-        let info = Info(track: track, asset: asset)
+        var info = Info(track: track, asset: asset)
+        // A foreground can be a cutout (Mask Studio): look at real pixels, not just the header
+        let srcTransparent = isForeground && Self.probeAlpha(asset)
+        if srcTransparent { info.alpha = true }
         let p = plan(info: info, isForeground: isForeground, key: key, perf: perf, target: target)
         let inDesc = "\(Int(info.size.width))×\(Int(info.size.height)) \(Self.codecName(info.codec))"
 
@@ -298,27 +336,59 @@ final class VideoOptimizer: ObservableObject {
             return original("Already efficient (\(inDesc)), playing the original.")
         }
 
-        let out = outputURL(url: url, plan: p, key: p.bake ? key : "none", amount: amount, role: role, salt: force ? "r\(Int(Date().timeIntervalSince1970))" : "")
-        let outDesc = "\(Int(p.out.width))×\(Int(p.out.height)) \(Self.codecName(p.codec)) \(p.bitrate / 1_000_000) Mbps \(Int(p.fps.rounded())) fps"
-        if !force && FileManager.default.fileExists(atPath: out.path) {
-            return OptimizedVideo(url: out, baked: p.bake, summary: "Optimized: \(inDesc) → \(outDesc) (cached).")
+        func outDesc(_ pl: Plan) -> String {
+            let rate = pl.bitrate > 0 ? " \(pl.bitrate / 1_000_000) Mbps" : ""
+            return "\(Int(pl.out.width))×\(Int(pl.out.height)) \(Self.codecName(pl.codec))\(rate) \(Int(pl.fps.rounded())) fps"
+        }
+        let title = "Optimizing \(url.lastPathComponent) (\(p.reason))"
+        let salt = force ? "r\(Int(Date().timeIntervalSince1970))" : ""
+
+        /// Encodes (or finds in the cache) one plan. Returns the file and whether it was already cached.
+        func attempt(_ pl: Plan) throws -> (URL, Bool) {
+            let out = outputURL(url: url, plan: pl, key: pl.bake ? key : "none", amount: amount, role: role, salt: salt)
+            if !force && FileManager.default.fileExists(atPath: out.path) { return (out, true) }
+            DispatchQueue.main.async { if !flag.isSet { self.progress[role] = Progress(fraction: 0, title: title) } }
+            let tmp = out.deletingPathExtension().appendingPathExtension("partial.mov")
+            try? FileManager.default.removeItem(at: tmp)
+            do {
+                try encode(asset: asset, track: track, info: info, plan: pl, key: pl.bake ? key : "none",
+                           amount: amount, to: tmp, role: role, title: title, flag: flag)
+                // never keep a result that lost the transparency: that is what makes a cutout's background go black
+                if srcTransparent && !Self.probeAlpha(AVURLAsset(url: tmp)) { throw OptError("the encoder dropped the transparency") }
+                try? FileManager.default.removeItem(at: out)
+                try FileManager.default.moveItem(at: tmp, to: out)
+            } catch {
+                try? FileManager.default.removeItem(at: tmp)
+                throw error
+            }
+            return (out, false)
         }
 
-        let title = "Optimizing \(url.lastPathComponent) (\(p.reason))"
-        DispatchQueue.main.async { if !flag.isSet { self.progress[role] = Progress(fraction: 0, title: title) } }
-        let tmp = out.deletingPathExtension().appendingPathExtension("partial.mov")
-        try? FileManager.default.removeItem(at: tmp)
+        let tooBig = Double(info.size.width * info.size.height) > Double(p.out.width * p.out.height) * 1.1
         do {
-            try encode(asset: asset, track: track, info: info, plan: p, key: p.bake ? key : "none",
-                       amount: amount, to: tmp, role: role, title: title, flag: flag)
-            try? FileManager.default.removeItem(at: out)
-            try FileManager.default.moveItem(at: tmp, to: out)
+            let (file, cached) = try attempt(p)
+            return OptimizedVideo(url: file, baked: p.bake, summary: "Optimized: \(inDesc) → \(outDesc(p))\(cached ? " (cached)" : "").")
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
             if flag.isSet { return original("Cancelled.") }
-            return original("Could not optimize (\(error.localizedDescription)). Playing the original.")
+            guard p.alphaOut else {
+                return original("Could not optimize (\(error.localizedDescription)). Playing the original.")
+            }
+            // HEVC with alpha isn't available here. Never fall back to a format without alpha: use ProRes 4444 at the
+            // screen's size when that makes the file smaller, otherwise keep the original.
+            if tooBig {
+                var p2 = p
+                p2.codec = .proRes4444
+                p2.bitrate = 0
+                do {
+                    let (file, cached) = try attempt(p2)
+                    return OptimizedVideo(url: file, baked: p2.bake,
+                                          summary: "Optimized (transparency kept): \(inDesc) → \(outDesc(p2))\(cached ? " (cached)" : ""). This Mac can't encode HEVC with alpha.")
+                } catch {
+                    if flag.isSet { return original("Cancelled.") }
+                }
+            }
+            return original("Transparency kept: this Mac can't encode a lighter alpha format, so the original is played (\(error.localizedDescription)).")
         }
-        return OptimizedVideo(url: out, baked: p.bake, summary: "Optimized: \(inDesc) → \(outDesc).")
     }
 
     private static func codecName(_ c: FourCharCode) -> String {
@@ -330,7 +400,7 @@ final class VideoOptimizer: ObservableObject {
     }
 
     private static func codecName(_ c: AVVideoCodecType) -> String {
-        c == .h264 ? "H.264" : (c == .hevcWithAlpha ? "HEVC+alpha" : "HEVC")
+        c == .h264 ? "H.264" : (c == .hevcWithAlpha ? "HEVC+alpha" : (c == .proRes4444 ? "ProRes 4444" : "HEVC"))
     }
 
     private func outputURL(url: URL, plan p: Plan, key: String, amount: Double, role: String, salt: String) -> URL {
@@ -386,6 +456,10 @@ final class VideoOptimizer: ObservableObject {
     }
 
     private static func writerSettings(_ p: Plan, withProfile: Bool) -> [String: Any] {
+        if p.codec == .proRes4444 {       // alpha fallback: big files, but it keeps the transparency and is cheap to write
+            return [AVVideoCodecKey: AVVideoCodecType.proRes4444.rawValue,
+                    AVVideoWidthKey: Int(p.out.width), AVVideoHeightKey: Int(p.out.height)]
+        }
         var props: [String: Any] = [
             AVVideoAverageBitRateKey: p.bitrate,
             AVVideoMaxKeyFrameIntervalKey: max(1, Int(p.fps.rounded()) * 2),   // short GOP: cheap seeks and clean loops

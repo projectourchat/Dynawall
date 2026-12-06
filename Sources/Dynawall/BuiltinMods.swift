@@ -28,8 +28,8 @@ enum BuiltinMods {
     static let playerManifest = #"""
     {
       "id": "vw.player-card", "name": "Player Card", "author": "Neoblizz7x",
-      "version": "1.1", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist, the current lyric line and a live timeline. Reference mod for vw.media and vw.lyric.",
-      "width": 460, "height": 190,
+      "version": "1.2", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist, live synced lyrics (previous / current / next line) and a timeline. Reference mod for vw.media and vw.lyric.",
+      "width": 460, "height": 260,
       "permissions": [],
       "options": [
         {"id": "artColor", "label": "Accent from artwork", "type": "bool", "default": true},
@@ -37,6 +37,8 @@ enum BuiltinMods {
         {"id": "backdrop", "label": "Blurred artwork backdrop", "type": "bool", "default": true},
         {"id": "showTime", "label": "Show timeline", "type": "bool", "default": true},
         {"id": "showLyrics", "label": "Show lyrics", "type": "bool", "default": true},
+        {"id": "adjacent", "label": "Show previous / next lyric line", "type": "bool", "default": true},
+        {"id": "lyricSize", "label": "Lyric text size", "type": "number", "default": 17, "min": 11, "max": 36},
         {"id": "hideIdle", "label": "Hide when nothing plays", "type": "bool", "default": true},
         {"id": "font", "label": "Font", "type": "font", "default": ""}
       ]
@@ -47,44 +49,66 @@ enum BuiltinMods {
     <!doctype html><meta charset="utf-8">
     <style>
     html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:-apple-system,"SF Pro Display",sans-serif;color:#fff}
-    #card{position:absolute;inset:6px;display:flex;gap:16px;align-items:center;padding:14px;border-radius:22px;
-          background:rgba(18,18,22,.38);overflow:hidden;isolation:isolate;transition:opacity .5s}
+    #card{position:absolute;inset:6px;display:flex;flex-direction:column;gap:10px;padding:14px;border-radius:22px;
+          background:rgba(18,18,22,.42);overflow:hidden;isolation:isolate;transition:opacity .5s}
     #card.idle{opacity:0}
     #bg{position:absolute;inset:-40px;z-index:-1;background-size:cover;background-position:center;filter:blur(28px) saturate(1.5);opacity:.6;transition:opacity .5s}
-    #art{flex:none;height:100%;aspect-ratio:1;border-radius:14px;background:rgba(255,255,255,.12) center/cover no-repeat;box-shadow:0 6px 20px rgba(0,0,0,.35)}
-    #info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:4px}
-    #src{font-size:11px;letter-spacing:.14em;text-transform:uppercase;opacity:.65}
-    #title{font-size:20px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    #artist{font-size:14px;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.2em}
-    #lyric{font-size:13px;font-style:italic;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.3em;transition:opacity .3s}
-    #lyric:empty{opacity:0}
-    #tl{margin-top:8px}
+    #top{flex:none;display:flex;gap:14px;align-items:center;min-height:0}
+    #art{flex:none;width:76px;height:76px;border-radius:12px;background:rgba(255,255,255,.12) center/cover no-repeat;box-shadow:0 6px 20px rgba(0,0,0,.35)}
+    #info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:3px}
+    #src{font-size:11px;letter-spacing:.14em;text-transform:uppercase;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #title{font-size:19px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #artist{font-size:13px;opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:1.2em}
+    #ly{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:.35em;
+        padding:0 4px;text-shadow:0 1px 10px rgba(0,0,0,.5)}
+    #ly div{max-width:100%;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+    #lc{font-weight:720;color:var(--a,#fff);transition:opacity .25s}
+    #lp,#ln{font-size:.76em;font-weight:560;opacity:.42}
+    #lc.pop{animation:pop .38s ease-out}
+    @keyframes pop{from{opacity:.25;transform:translateY(7px)}to{opacity:1;transform:none}}
+    #lc.hint{font-weight:500;font-style:italic;opacity:.55;font-size:.8em}
+    .compact #lp,.compact #ln{display:none}
+    #tl{flex:none}
     #bar{height:4px;border-radius:2px;background:rgba(255,255,255,.22);overflow:hidden}
     #fill{height:100%;width:100%;background:var(--a,#fff);transform-origin:left center;transform:scaleX(0)}
     #times{display:flex;justify-content:space-between;font-size:11px;opacity:.7;margin-top:5px;font-variant-numeric:tabular-nums}
     </style>
     <div id="card" class="idle">
-      <div id="bg"></div><div id="art"></div>
-      <div id="info">
-        <div id="src"></div><div id="title"></div><div id="artist"></div><div id="lyric"></div>
-        <div id="tl"><div id="bar"><div id="fill"></div></div><div id="times"><span id="t1"></span><span id="t2"></span></div></div>
+      <div id="bg"></div>
+      <div id="top">
+        <div id="art"></div>
+        <div id="info"><div id="src"></div><div id="title"></div><div id="artist"></div></div>
       </div>
+      <div id="ly"><div id="lp"></div><div id="lc"></div><div id="ln"></div></div>
+      <div id="tl"><div id="bar"><div id="fill"></div></div><div id="times"><span id="t1"></span><span id="t2"></span></div></div>
     </div>
     <script>
     const $ = id => document.getElementById(id);
-    let lastArt = null, s1 = '', s2 = '';
+    let lastArt = null, s1 = '', s2 = '', lastTrack = '', trackAt = Date.now();
     const fmt = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
     function setText(id, v) { const e = $(id); if (e.textContent !== v) e.textContent = v; }
+
+    function layout() {
+      const o = vw.options, show = o.showLyrics !== false;
+      $('ly').style.display = show ? '' : 'none';
+      $('ly').style.fontSize = (o.lyricSize || 17) + 'px';
+      // a short card keeps only the current line
+      $('card').classList.toggle('compact', o.adjacent === false || innerHeight < 235);
+      $('card').style.gap = innerHeight < 200 ? '6px' : '10px';
+      $('art').style.width = $('art').style.height = (innerHeight < 200 ? 64 : 76) + 'px';
+    }
 
     function render() {
       const m = vw.media, o = vw.options;
       $('card').classList.toggle('idle', !m && o.hideIdle !== false);
       document.body.style.fontFamily = o.font ? '"' + o.font + '",-apple-system,sans-serif' : '';
       $('bg').style.display = o.backdrop === false ? 'none' : '';
+      layout();
       if (!m) { setText('title', 'Nothing playing'); setText('artist', ''); setText('src', ''); setArt(null); return; }
-      setText('src', m.source + (m.isAd ? ' · ad' : m.playing ? '' : ' · paused'));
+      if (m.trackID !== lastTrack) { lastTrack = m.trackID; trackAt = Date.now(); }
+      setText('src', m.source + (m.isAd ? ' \u00B7 ad' : m.playing ? '' : ' \u00B7 paused'));
       setText('title', m.title);
-      setText('artist', [m.artist, m.album].filter(Boolean).join(' · '));
+      setText('artist', [m.artist, m.album].filter(Boolean).join(' \u00B7 '));
       setArt(m.artwork);
       const a = (o.artColor !== false && m.color) ? m.color : (o.accent || '#FFFFFF');
       document.documentElement.style.setProperty('--a', a);
@@ -97,14 +121,25 @@ enum BuiltinMods {
     }
     vw.onMedia(render); vw.onOptionChanged(render); render();
 
-    let lyText = '';
+    // ---- lyrics: previous / current / next line, with a hint when there are none
+    
     function lyrics() {
-      const e = $('lyric');
-      if (vw.options.showLyrics === false) { e.style.display = 'none'; return; }
-      e.style.display = '';
-      const l = vw.lyric;
-      const t = l && l.synced ? l.text : '';
-      if (t !== lyText) { lyText = t; e.textContent = t ? '\u266A ' + t : ''; }
+      if (vw.options.showLyrics === false) return;
+      const m = vw.media, L = vw.lyrics, l = vw.lyric;
+      let prev = '', cur = '', next = '', hint = false;
+      if (!m) { cur = ''; }
+      else if (m.isAd) { cur = 'Ad playing'; hint = true; }
+      else if (L && L.trackID === m.trackID && L.instrumental) { cur = '\u266A  Instrumental  \u266A'; hint = true; }
+      else if (l && l.synced) { prev = l.prev; cur = l.text || '\u266A'; next = l.next; }
+      else if (L && L.trackID === m.trackID) { cur = 'Lyrics found, but without timing'; hint = true; }
+      else if (Date.now() - trackAt > 9000) { cur = 'No lyrics found for this song'; hint = true; }
+      const k = prev + '|' + cur + '|' + next + '|' + hint;
+      if (k === lyKey) return;
+      const changedCur = lastCur !== cur;
+      lyKey = k; lastCur = cur;
+      setText('lp', prev); setText('ln', next);
+      const e = $('lc'); e.textContent = cur; e.classList.toggle('hint', hint);
+      if (changedCur && cur && !hint) { e.classList.remove('pop'); void e.offsetWidth; e.classList.add('pop'); }
     }
 
     function frame() {
@@ -114,11 +149,18 @@ enum BuiltinMods {
       const m = vw.media;
       if (!m || vw.options.showTime === false) return;
       const has = m.duration > 0;
-      $('fill').style.transform = 'scaleX(' + (has ? Math.min(1, m.progress) : 1) + ')';
-      const a = fmt(m.position), b = has ? fmt(m.duration) : 'LIVE';
+      let frac = 1;
+      if (has) frac = Math.min(1, m.progress);
+      else if (m.estimated) {      // no length known: stretch the bar over the lyrics, if there are any
+        const L = vw.lyrics, last = L && L.trackID === m.trackID && L.synced && L.lines.length ? L.lines[L.lines.length - 1].t + 12 : 0;
+        frac = last > 0 ? Math.min(1, m.position / last) : 0;
+      }
+      $('fill').style.transform = 'scaleX(' + frac + ')';
+      const a = fmt(m.position), b = has ? fmt(m.duration) : (m.estimated ? '' : 'LIVE');
       if (a !== s1) { s1 = a; $('t1').textContent = a; }
       if (b !== s2) { s2 = b; $('t2').textContent = b; }
     }
+    addEventListener('resize', layout);
     frame();
     </script>
     """#

@@ -138,8 +138,10 @@ final class PlayerProvider: MediaProvider {
 // MARK: - YouTube / YouTube Music in a browser
 
 /// Reads the player on a YouTube tab. Chrome-family browsers and Safari are scriptable; Firefox is not.
-/// Playback state, the timeline and controls need "Allow JavaScript from Apple Events" in the browser.
-/// Without it the title and thumbnail still work, but the track is reported as paused with no timeline.
+/// Exact play state, timeline and controls need "Allow JavaScript from Apple Events" in the browser.
+/// Without it the title and thumbnail still work, "playing" is taken from the sound the browser makes (CoreAudio, no
+/// permission needed) and the timeline is counted by Dynawall from the moment the video starts (`estimated`), so
+/// lyrics keep working. Firefox cannot be listed; use Safari or a Chrome-family browser for YouTube.
 final class BrowserProvider: MediaProvider {
     let id = "browser"
     let title = "Browser (YouTube / YouTube Music)"
@@ -243,14 +245,102 @@ final class BrowserProvider: MediaProvider {
             }
             if jsBlocked {
                 notes.append(b.safari
-                    ? "Safari: turn on Develop > Allow JavaScript from Apple Events for play state, timeline and controls"
-                    : "\(b.name): turn on View > Developer > Allow JavaScript from Apple Events for play state, timeline and controls")
+                    ? "Safari: timeline is estimated. For the exact one and for controls, turn on Allow JavaScript from Apple Events (Develop menu, or Safari Settings > Developer), or press “Turn on browser scripting”"
+                    : "\(b.name): timeline is estimated. For the exact one and for controls, turn on View > Developer > Allow JavaScript from Apple Events, or press “Turn on browser scripting”")
             }
         }
-        if !notes.isEmpty && result.candidates.isEmpty { result.note = notes.joined(separator: " · ") }
-        else if !notes.isEmpty { result.note = "Playing: \(result.candidates[0].info.title). " + notes.joined(separator: " · ") }
-        else if result.candidates.isEmpty { result.note = "No YouTube tab with a player" }
+        if let first = result.candidates.first {
+            let head = (first.info.playing ? "Playing: " : "Paused: ") + first.info.title
+            result.note = notes.isEmpty ? nil : head + ". " + notes.joined(separator: " · ")
+        } else if !notes.isEmpty {
+            result.note = notes.joined(separator: " · ")
+        } else {
+            result.note = "No YouTube tab with a player (Firefox cannot be read)"
+        }
         return result
+    }
+
+    // MARK: Estimated timeline (browser scripting is off)
+
+    private struct Clock { var pos: Double; var stamp: Date; var running: Bool }
+    private var clocks: [String: Clock] = [:]
+    private var clockOrder: [String] = []
+    private let clockLock = NSLock()
+
+    /// Counts the seconds a video has been playing. A new video starts at 0; time only passes while sound is playing.
+    private func estimatedPosition(id: String, playing: Bool) -> Double {
+        clockLock.lock(); defer { clockLock.unlock() }
+        let now = Date()
+        var c = clocks[id] ?? Clock(pos: playing ? 1 : 0, stamp: now, running: false)   // first seen a moment after it started
+        if clocks[id] == nil {
+            clockOrder.append(id)
+            if clockOrder.count > 12 { clocks[clockOrder.removeFirst()] = nil }
+        }
+        if c.running { c.pos += now.timeIntervalSince(c.stamp) }
+        c.stamp = now
+        c.running = playing
+        clocks[id] = c
+        return c.pos
+    }
+
+    /// Lower-case bundle id prefixes whose sound counts as this browser playing. Safari plays through WebKit's GPU process.
+    private func soundPrefixes(_ b: Browser) -> [String] {
+        var p = [b.bundle.lowercased()]
+        if b.safari { p.append("com.apple.webkit") }
+        return p
+    }
+
+    private func isMakingSound(_ b: Browser) -> Bool? { AudioActivity.isOutputting(prefixes: soundPrefixes(b)) }
+
+    /// True when any running browser is making sound (nil when macOS cannot tell). Cheap: no scripting involved.
+    func isMakingSound() -> Bool? {
+        let list = runningBrowsers()
+        if list.isEmpty { return false }
+        return AudioActivity.isOutputting(prefixes: list.flatMap { soundPrefixes($0) })
+    }
+
+    // MARK: Turning scripting on
+
+    /// Clicks "Allow JavaScript from Apple Events" in each running browser's menu (needs Accessibility + Automation
+    /// for System Events, which macOS asks for). Returns a message for Settings > Media.
+    func enableScripting() -> String {
+        let list = runningBrowsers()
+        if list.isEmpty { return "Open Safari, Chrome or another browser first." }
+        var lines: [String] = []
+        let item = "Allow JavaScript from Apple Events"
+        for b in list {
+            let path = b.safari
+                ? "menu item \"\(item)\" of menu 1 of menu bar item \"Develop\" of menu bar 1"
+                : "menu item \"\(item)\" of menu 1 of menu item \"Developer\" of menu 1 of menu bar item \"View\" of menu bar 1"
+            let src = """
+            tell application "System Events"
+                tell process \(OSA.quote(b.name))
+                    set mi to \(path)
+                    if (value of attribute "AXMenuItemMarkChar" of mi) is missing value then
+                        click mi
+                        return "enabled"
+                    end if
+                    return "already"
+                end tell
+            end tell
+            """
+            let r = OSA.run(src, timeout: 15)
+            switch r.out ?? "" {
+            case "enabled": lines.append("\(b.name): turned on.")
+            case "already": lines.append("\(b.name): already on.")
+            default:
+                if r.err.contains("-1743") {
+                    lines.append("\(b.name): allow Dynawall to control System Events (System Settings > Privacy & Security > Automation).")
+                } else if r.err.contains("-25211") || r.err.contains("-1719") || r.err.localizedCaseInsensitiveContains("assistive") {
+                    lines.append("\(b.name): allow Dynawall in System Settings > Privacy & Security > Accessibility, then try again.")
+                } else if b.safari {
+                    lines.append("Safari: turn on the Develop menu (Safari Settings > Advanced > Show features for web developers), then Develop > Allow JavaScript from Apple Events.")
+                } else {
+                    lines.append("\(b.name): turn on View > Developer > Allow JavaScript from Apple Events yourself.")
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func candidate(browser b: Browser, url: String, tabTitle: String, probe: Probe?, handle: String) -> MediaCandidate? {
@@ -262,14 +352,18 @@ final class BrowserProvider: MediaProvider {
         let dur = max(0, probe?.d ?? 0)
         let live = probe?.live ?? false
         let hasJS = probe != nil
+        let trackID = "yt:" + (vid ?? title)
+        // Without scripting: sound decides play / pause and Dynawall counts the position itself.
+        let playing = hasJS ? !(probe?.pa ?? true) : (isMakingSound(b) ?? false)
+        let position = hasJS ? max(0, probe?.p ?? 0) : estimatedPosition(id: trackID, playing: playing)
         let info = MediaInfo(source: isMusic ? "YouTube Music" : "YouTube", app: b.name,
                              kind: isMusic ? "audio" : "video",
                              title: title, artist: artist, album: (probe?.al ?? ""),
-                             position: max(0, probe?.p ?? 0), duration: live ? 0 : dur,
-                             playing: hasJS && !(probe?.pa ?? true),
-                             trackID: "yt:" + (vid ?? title),
+                             position: position, duration: live ? 0 : dur,
+                             playing: playing,
+                             trackID: trackID,
                              url: url, canControl: hasJS, canSeek: hasJS && !live && dur > 0 && !(probe?.ad ?? false),
-                             isAd: probe?.ad ?? false)
+                             isAd: probe?.ad ?? false, estimated: !hasJS)
         var hints: [String] = []
         if let a = probe?.art, !a.isEmpty { hints.append(a) }
         if let v = vid, !isMusic || hints.isEmpty {

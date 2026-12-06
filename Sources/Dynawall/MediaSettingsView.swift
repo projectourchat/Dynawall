@@ -7,6 +7,8 @@ struct MediaSettingsView: View {
     @ObservedObject var lyrics = LyricsMonitor.shared
     @State private var art: NSImage?
     @State private var now = Date()
+    @State private var scriptingMessage = ""
+    @State private var scriptingBusy = false
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     /// The position keeps moving between publishes (the monitor only publishes when it jumps).
@@ -20,10 +22,28 @@ struct MediaSettingsView: View {
         return NSImage(data: d)
     }
 
-    private var currentLine: String {
-        guard let l = lyrics.lyrics, l.synced, let m = monitor.media, l.trackID == m.trackID else { return "" }
+    /// (previous, current, next) lyric lines for the position the song is at right now.
+    private var lyricWindow: (String, String, String) {
+        guard let l = lyrics.lyrics, l.synced, let m = monitor.media, l.trackID == m.trackID, !l.lines.isEmpty else { return ("", "", "") }
         let p = position(m) + lyrics.offset
-        return l.lines.last(where: { $0.t <= p })?.text ?? ""
+        var i = -1
+        for (k, line) in l.lines.enumerated() where line.t <= p { i = k }
+        let prev = i > 0 ? l.lines[i - 1].text : ""
+        let cur = i >= 0 ? l.lines[i].text : ""
+        let next = i + 1 < l.lines.count ? l.lines[i + 1].text : ""
+        return (prev, cur, next)
+    }
+
+    private func clock(_ s: Double) -> String {
+        let n = max(0, Int(s))
+        return "\(n / 60):" + String(format: "%02d", n % 60)
+    }
+
+    private func stateText(_ m: MediaInfo) -> String {
+        var t = m.playing ? "Playing" : "Paused"
+        if m.duration > 0 { t += " · \(clock(position(m))) / \(clock(m.duration))" }
+        else if m.estimated { t += " · \(clock(position(m))) (estimated)" }
+        return t
     }
 
     private func toggle(_ p: MediaProvider) -> Binding<Bool> {
@@ -57,7 +77,7 @@ struct MediaSettingsView: View {
                                 if m.duration > 0 {
                                     ProgressView(value: min(max(position(m), 0), m.duration), total: m.duration)
                                 }
-                                Text(m.playing ? "Playing" : "Paused")
+                                Text(stateText(m))
                                     .font(.caption).foregroundColor(.secondary)
                             } else {
                                 Text("Nothing playing").foregroundColor(.secondary)
@@ -76,14 +96,25 @@ struct MediaSettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("Find lyrics for the song that is playing", isOn: $lyrics.enabled)
                         Text(lyrics.status).font(.caption).foregroundColor(.secondary)
-                        if !currentLine.isEmpty {
-                            Text("♪ " + currentLine).font(.callout).lineLimit(2)
+                        let w = lyricWindow
+                        if !(w.0 + w.1 + w.2).isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(w.0).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                                Text(w.1.isEmpty ? "♪" : "♪ " + w.1).font(.callout.bold()).lineLimit(2)
+                                Text(w.2).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                            }
+                        }
+                        if monitor.media?.estimated == true {
+                            Text("The timeline is counted by Dynawall (browser scripting is off). If the lines are early or late, move Timing; it stays right until you seek in the video.")
+                                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         HStack {
                             Text("Timing").frame(width: 60, alignment: .leading)
                             Slider(value: $lyrics.offset, in: -5...5, step: 0.1)
                             Text(String(format: "%+.1f s", lyrics.offset)).frame(width: 52)
                         }
+                        Button("Search for lyrics again") { lyrics.retry() }
+                            .disabled(!lyrics.enabled || monitor.media == nil)
                         Text("Positive = lyrics appear earlier. Lyrics come from LRCLIB (lrclib.net): only the song's title, artist, album and length are sent there. Mods read them through vw.lyrics and vw.lyric.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
@@ -100,10 +131,25 @@ struct MediaSettingsView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        Button("Open Automation settings") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
-                                NSWorkspace.shared.open(url)
+                        HStack {
+                            Button("Open Automation settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+                                    NSWorkspace.shared.open(url)
+                                }
                             }
+                            Button(scriptingBusy ? "Working…" : "Turn on browser scripting") {
+                                guard let b = monitor.providers.first(where: { $0.id == "browser" }) as? BrowserProvider else { return }
+                                scriptingBusy = true
+                                scriptingMessage = ""
+                                DispatchQueue.global(qos: .userInitiated).async {
+                                    let msg = b.enableScripting()
+                                    DispatchQueue.main.async { scriptingMessage = msg; scriptingBusy = false }
+                                }
+                            }.disabled(scriptingBusy)
+                        }
+                        if !scriptingMessage.isEmpty {
+                            Text(scriptingMessage).font(.caption).foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }.padding(6)
                 }
@@ -111,7 +157,7 @@ struct MediaSettingsView: View {
                 Text("""
                 Mods read this through vw.media (title, artist, album, artwork, colour, position, duration, playing) and, if they declare the "media.control" permission, control it with vw.player.
 
-                Apple Music and Spotify work out of the box (macOS asks once for Automation permission). For YouTube and YouTube Music in Chrome, Brave, Edge, Arc, Vivaldi, Opera or Safari, turn on "Allow JavaScript from Apple Events": Chrome-family: View > Developer. Safari: Develop menu (enable it in Safari Settings > Advanced). Without it only the title and thumbnail are available, and the track shows as paused. Firefox cannot be read.
+                Apple Music and Spotify work out of the box (macOS asks once for Automation permission). YouTube and YouTube Music work in Safari, Chrome, Brave, Edge, Arc, Vivaldi and Opera: play / pause comes from the sound the browser makes and the timeline is counted by Dynawall, so lyrics follow along. For the exact timeline, seeking and the controls, turn on "Allow JavaScript from Apple Events" (press "Turn on browser scripting", or do it by hand: Chrome-family: View > Developer. Safari: Develop menu, or Safari Settings > Developer; show the Develop menu first under Safari Settings > Advanced > Show features for web developers). Firefox cannot be read.
                 """)
                     .font(.caption).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

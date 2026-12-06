@@ -55,7 +55,7 @@ enum ModAPI {
           const a = this._art && this._art.id === m.trackID ? this._art : null;
           return {source: m.source, app: m.app, kind: m.kind, title: m.title, artist: m.artist, album: m.album,
                   playing: m.playing, duration: m.duration, position: p, progress: m.duration > 0 ? p / m.duration : 0,
-                  trackID: m.trackID, url: m.url, canControl: m.canControl, canSeek: m.canSeek, isAd: m.isAd,
+                  trackID: m.trackID, url: m.url, canControl: m.canControl, canSeek: m.canSeek, isAd: m.isAd, estimated: !!m.estimated,
                   artwork: a ? a.url : null, color: a ? a.color : null, artworkAspect: a ? a.aspect : 1};
         },
         // Playback control. Needs "media.control" in the manifest permissions; returns false if it was not granted.
@@ -79,7 +79,7 @@ enum ModAPI {
         get lyric() {
           const l = this.lyrics, m = this.media;
           if (!l || !m || l.trackID !== m.trackID) return null;
-          if (!l.synced || !l.lines.length || !(m.duration > 0)) return {synced: false, index: -1, text: '', prev: '', next: '', start: 0, end: 0, progress: 0};
+          if (!l.synced || !l.lines.length) return {synced: false, index: -1, text: '', prev: '', next: '', start: 0, end: 0, progress: 0};
           const ls = l.lines, p = m.position + this._lyOff;
           let lo = 0, hi = ls.length - 1, i = -1;
           while (lo <= hi) { const mid = (lo + hi) >> 1; if (ls[mid].t <= p) { i = mid; lo = mid + 1; } else hi = mid - 1; }

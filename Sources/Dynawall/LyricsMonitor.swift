@@ -64,7 +64,10 @@ final class LyricsMonitor: ObservableObject {
 
     // MARK: flow
 
-    private func handle(_ m: MediaInfo?) {
+    /// Looks again for the current song, ignoring anything remembered (also forgets an earlier "not found").
+    func retry() { currentKey = ""; handle(NowPlayingMonitor.shared.media, fresh: true) }
+
+    private func handle(_ m: MediaInfo?, fresh: Bool = false) {
         guard enabled else {
             if lyrics != nil { lyrics = nil }
             status = "Off"
@@ -86,14 +89,15 @@ final class LyricsMonitor: ObservableObject {
                       duration: m.duration, source: m.source)
         queue.async { [weak self] in
             guard let self = self else { return }
-            let result = self.lookup(q)
+            let result = self.lookup(q, fresh: fresh)
             DispatchQueue.main.async {
                 guard self.currentKey == key else { return }          // the song changed meanwhile
                 self.lyrics = result
                 if let r = result {
                     self.status = r.instrumental ? "Instrumental" : (r.synced ? "Synced lyrics (\(r.lines.count) lines)" : "Lyrics found, but without timing")
                 } else {
-                    self.status = "No lyrics found for “\(m.title)”"
+                    let (a, t) = Self.clean(artist: m.artist, title: m.title, source: m.source)
+                    self.status = "No lyrics found for “\(t.isEmpty ? m.title : t)”" + (a.isEmpty ? "" : " by \(a)")
                 }
             }
         }
@@ -116,30 +120,53 @@ final class LyricsMonitor: ObservableObject {
         return cacheDir.appendingPathComponent(String(h, radix: 16) + ".json")
     }
 
-    private func lookup(_ q: Query) -> LyricsInfo? {
-        let (artist, title) = Self.clean(artist: q.artist, title: q.title, source: q.source)
-        guard !title.isEmpty else { return nil }
-        let sig = (artist + "|" + title + "|" + String(Int(q.duration / 3))).lowercased()
-        if var hit = memory[sig] { hit.trackID = q.trackID; return hit }
+    private func lookup(_ q: Query, fresh: Bool = false) -> LyricsInfo? {
+        let cands = Self.candidates(artist: q.artist, title: q.title, source: q.source)
+        guard let first = cands.first else { return nil }
+        let sig = ("v2|" + first.artist + "|" + first.title + "|" + String(Int(q.duration / 3))).lowercased()
+        if !fresh {
+            if var hit = memory[sig] { hit.trackID = q.trackID; return hit }
+            let file = cacheFile(sig)
+            if let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(Cached.self, from: d) {
+                if var i = c.info { i.trackID = q.trackID; memory[sig] = i; return i }
+                if Date().timeIntervalSince1970 - c.at < 30 * 60 { return nil }   // "not found" is remembered for 30 minutes
+            }
+        }
 
-        let file = cacheFile(sig)
-        if let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(Cached.self, from: d) {
-            if var i = c.info { i.trackID = q.trackID; memory[sig] = i; return i }
-            if Date().timeIntervalSince1970 - c.at < 6 * 3600 { return nil }   // "not found" is remembered for 6 hours
+        var reached = false
+        var best: LyricsInfo? = nil                    // plain (untimed) lyrics, used only if nothing is timed
+        func consider(_ h: Hit?) -> LyricsInfo? {
+            guard let h = h, let info = Self.build(h, trackID: q.trackID) else { return nil }
+            if info.synced || info.instrumental { return info }
+            if best == nil { best = info }
+            return nil
         }
 
         var found: LyricsInfo? = nil
-        var reachedServer = false
-        if let r = Self.fetchExact(artist: artist, title: title, album: q.album, duration: q.duration, reached: &reachedServer) {
-            found = Self.build(r, trackID: q.trackID)
+        // 1. exact lookups and filtered searches for the likeliest (artist, title) readings
+        for c in cands.prefix(4) where found == nil {
+            if q.duration > 0, !q.album.isEmpty {
+                found = consider(Self.fetchExact(artist: c.artist, title: c.title, album: q.album, duration: q.duration, reached: &reached))
+            }
+            if found == nil {
+                found = consider(Self.search(artist: c.artist, title: c.title, duration: q.duration, reached: &reached))
+            }
         }
-        if found == nil, let r = Self.search(artist: artist, title: title, duration: q.duration, reached: &reachedServer) {
-            found = Self.build(r, trackID: q.trackID)
+        // 2. free-text search ("artist title"), which forgives an artist that is spelled differently
+        if found == nil {
+            var queries: [String] = []
+            if let c = cands.first { queries.append((c.artist + " " + c.title).trimmingCharacters(in: .whitespaces)) }
+            if let c = cands.first, !c.artist.isEmpty { queries.append(c.title) }
+            for text in queries where found == nil {
+                found = consider(Self.freeSearch(text, wantTitles: cands.map { $0.title }, duration: q.duration, reached: &reached))
+            }
         }
+        if found == nil { found = best }
+
         // don't remember a miss that was only a network problem
-        if found != nil || reachedServer {
+        if found != nil || reached {
             let c = Cached(at: Date().timeIntervalSince1970, info: found)
-            if let d = try? JSONEncoder().encode(c) { try? d.write(to: file) }
+            if let d = try? JSONEncoder().encode(c) { try? d.write(to: cacheFile(sig)) }
         }
         if let f = found { memory[sig] = f }
         return found
@@ -193,6 +220,29 @@ final class LyricsMonitor: ObservableObject {
         return usable.first(where: { close($0) && !($0.syncedLyrics ?? "").isEmpty })
             ?? usable.first(where: { close($0) })
             ?? usable.first(where: { !($0.syncedLyrics ?? "").isEmpty })
+    }
+
+    private static func normalized(_ s: String) -> String {
+        String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map { Character($0) })
+    }
+
+    /// Searches LRCLIB with plain text, and only accepts a hit whose title looks like one of the titles we expect.
+    private static func freeSearch(_ text: String, wantTitles: [String], duration: Double, reached: inout Bool) -> Hit? {
+        guard !text.isEmpty,
+              let d = get("search", [URLQueryItem(name: "q", value: text)], reached: &reached),
+              let hits = try? JSONDecoder().decode([Hit].self, from: d) else { return nil }
+        let wanted = wantTitles.map(normalized).filter { !$0.isEmpty }
+        func titleOK(_ h: Hit) -> Bool {
+            let n = normalized(h.trackName ?? "")
+            return !n.isEmpty && wanted.contains { $0.contains(n) || n.contains($0) }
+        }
+        func close(_ h: Hit) -> Bool { duration <= 0 || abs((h.duration ?? 0) - duration) <= 6 }
+        let usable = hits.filter {
+            titleOK($0) && (($0.syncedLyrics ?? "").isEmpty == false || ($0.plainLyrics ?? "").isEmpty == false || $0.instrumental == true)
+        }
+        return usable.first(where: { close($0) && !($0.syncedLyrics ?? "").isEmpty })
+            ?? usable.first(where: { !($0.syncedLyrics ?? "").isEmpty })
+            ?? usable.first(where: { close($0) })
     }
 
     private static func build(_ h: Hit, trackID: String) -> LyricsInfo? {
@@ -251,24 +301,78 @@ final class LyricsMonitor: ObservableObject {
         return m * 60 + s
     }
 
-    /// YouTube titles are messy ("Artist - Song (Official Video)"); Spotify / Music add "- Remastered" and "(feat. …)".
-    static func clean(artist: String, title: String, source: String) -> (String, String) {
-        var a = artist.trimmingCharacters(in: .whitespaces)
+    // MARK: title cleaning
+
+    private static let junkWords = "official|video|audio|lyric|lyrics|visuali[sz]er|visuali[sz]ed|hd|hq|4k|mv|m/v|remaster(ed)?|live|explicit|music|clip|teaser|prod\\.?|produced|out now|full song|full video|with lyrics|animated"
+
+    private static func stripJunk(_ title: String, dashSuffix: Bool = false) -> String {
         var t = title.trimmingCharacters(in: .whitespaces)
-        if source.hasPrefix("YouTube") {
-            a = a.replacingOccurrences(of: " - Topic", with: "")
-            if let r = t.range(of: " - ") {
-                a = String(t[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-                t = String(t[r.upperBound...])
-            }
-        }
-        let junk = "official|video|audio|lyric|lyrics|visuali[sz]er|hd|hq|4k|mv|m/v|remaster(ed)?|live|explicit"
-        t = t.replacingOccurrences(of: "\\s*[\\(\\[【][^\\)\\]】]*(\(junk))[^\\)\\]】]*[\\)\\]】]", with: "",
+        // "(Official Music Video)", "[Lyric Video]", "【MV】", "(Prod. X)"
+        t = t.replacingOccurrences(of: "\\s*[\\(\\[【][^\\)\\]】]*\\b(\(junkWords))\\b[^\\)\\]】]*[\\)\\]】]", with: "",
                                    options: [.regularExpression, .caseInsensitive])
-        t = t.replacingOccurrences(of: "\\s*[-–]\\s*(\\d{4}\\s*)?(remaster(ed)?|single version|radio edit|live)\\b.*$", with: "",
-                                   options: [.regularExpression, .caseInsensitive])
+        // "- Remastered 2011", "- Single Version", "- Live at …" (not for YouTube, where " - " separates artist and song)
+        if dashSuffix { t = t.replacingOccurrences(of: "\\s*[-–]\\s*(\\d{4}\\s*)?(remaster(ed)?|single version|radio edit|live)\\b.*$", with: "",
+                                   options: [.regularExpression, .caseInsensitive]) }
+        // "(feat. X)", "[ft. X]"
         t = t.replacingOccurrences(of: "\\s*[\\(\\[](feat|ft)\\.?[^\\)\\]]*[\\)\\]]", with: "",
                                    options: [.regularExpression, .caseInsensitive])
-        return (a, t.trimmingCharacters(in: .whitespaces))
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// "A, B" / "A & B" / "A feat. B" / "A x B"  ->  "A"
+    private static func leadArtist(_ s: String) -> String {
+        var a = s.trimmingCharacters(in: .whitespaces)
+        if let r = a.range(of: "\\s*(,|&|\\sx\\s|\\sfeat\\.?\\s|\\sft\\.?\\s|\\sfeaturing\\s|\\swith\\s)", options: [.regularExpression, .caseInsensitive]) {
+            a = String(a[..<r.lowerBound])
+        }
+        return a.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Every sensible (artist, title) reading of what the player reports, best first.
+    /// YouTube titles are messy ("Artist, Guest - Artist – Song | Prod. X (Official Music Video) | Label"), so several
+    /// readings are tried. Spotify / Apple Music titles only lose "- Remastered" and "(feat. …)".
+    static func candidates(artist: String, title: String, source: String) -> [(artist: String, title: String)] {
+        var out: [(artist: String, title: String)] = []
+        func add(_ a: String, _ t: String) {
+            let a2 = a.trimmingCharacters(in: .whitespaces), t2 = t.trimmingCharacters(in: .whitespaces)
+            guard !t2.isEmpty else { return }
+            if out.contains(where: { $0.artist.lowercased() == a2.lowercased() && $0.title.lowercased() == t2.lowercased() }) { return }
+            out.append((a2, t2))
+        }
+        let channel = artist.replacingOccurrences(of: " - Topic", with: "").trimmingCharacters(in: .whitespaces)
+        var t = stripJunk(title)
+        guard source.hasPrefix("YouTube") else {
+            t = stripJunk(title, dashSuffix: true)
+            add(artist, t); add(leadArtist(artist), t)
+            return out
+        }
+        // "Song | Label | Credits": the first part is the song
+        for bar in [" | ", " ｜ ", " // "] {
+            if let r = t.range(of: bar) { t = String(t[..<r.lowerBound]) }
+        }
+        t = stripJunk(t)
+        let parts = t.replacingOccurrences(of: "\\s+[-–—‒~]\\s+", with: "\u{1F}", options: .regularExpression)
+            .components(separatedBy: "\u{1F}")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if parts.count >= 2, let last = parts.last {
+            let head = parts[0]
+            let rest = parts.dropFirst().joined(separator: " - ")
+            add(leadArtist(head), last)            // "Hanumankind, Kalmi - Hanumankind – Big Dawgs"  ->  Hanumankind / Big Dawgs
+            add(head, last)
+            if parts.count > 2 { add(leadArtist(head), rest) }
+            add(leadArtist(channel), last)
+            add(last, head)                        // "Song - Artist"
+        }
+        add(leadArtist(channel), t)
+        add(channel, t)
+        add("", parts.last ?? t)
+        return out
+    }
+
+    /// The single best (artist, title) reading, for display and for the cache key.
+    static func clean(artist: String, title: String, source: String) -> (String, String) {
+        if let c = candidates(artist: artist, title: title, source: source).first { return (c.artist, c.title) }
+        return (artist, title)
     }
 }

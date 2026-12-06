@@ -30,6 +30,7 @@ Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 
 - **Auto-optimizer.** Each picked video is analysed. If it is larger than the screen, above 60 fps, over-bitrate, 10-bit/HDR, or in a codec the Mac can't decode in hardware (ProRes, etc.), it is re-encoded once and cached in `~/Library/Application Support/Dynawall/Optimized/`: scaled to your screen's pixels (never upscaled), H.264 High 8-bit 4:2:0 (Quick Sync decode on every Intel Mac) or HEVC when hardware HEVC exists, bitrate = pixels x fps x bits-per-pixel, 2 s GOP, BT.709, no audio. Efficient files are played as they are. The old video keeps playing while a new one is encoding.
 - **Quality presets.** Efficient (cap 1080p), Balanced (cap 1440p), Crisp (cap 4K). Always limited to the biggest connected screen.
+- **Cutouts keep their transparency.** Foreground videos are checked by looking at real pixels (header flags are unreliable for ProRes 4444). The result is verified; if the encoder dropped the alpha it is thrown away. Order: HEVC with alpha, then ProRes 4444 at screen size, then the original. It never falls back to a format without alpha.
 - **Foreground keying is baked in.** Remove black / green / blue is applied once during optimization and stored as HEVC-with-alpha, so no live Core Image filter runs at play time. If HEVC-with-alpha can't be written on the Mac, the old live filter is used.
 - **Pauses when nobody can see it.** Per screen, when windows or a full-screen app cover the desktop; for everyone when the display sleeps, the Mac is locked, the screen saver runs, in Low Power Mode (default) or on battery (optional). Mods get `vw.paused = true` and system polling stops.
 - **Less background work.** The menu bar tint sync (was a 1280x720 frame decode + JPEG + wallpaper change every second) now probes a 192x108 thumbnail every 5 s (configurable / off) and only updates the system wallpaper when the colour really changed, at most every 10 s. Glass-text backdrops refresh every 1.5 s by default (configurable). Empty layers (no widgets / mods / foreground) are hidden so the compositor doesn't blend them. The bottom video layer is opaque.
@@ -106,7 +107,10 @@ cached in `~/Library/Application Support/Dynawall/Lyrics/`. Switch it off, or ad
   It follows `vw.media.position` and the user's timing offset by itself; read it from `requestAnimationFrame` or a timer.
   `synced: false` means plain lyrics only (or no timeline, e.g. a live stream): use `vw.lyrics.plain` / `vw.lyrics.lines`.
 - `vw.onLyrics(fn)` runs when lyrics arrive, change or are cleared.
-- Built-ins that use it: **Player Card** (option "Show lyrics") and **Lyrics** (big line-by-line view).
+- Built-ins that use it: **Player Card** (previous / current / next line, options "Show lyrics" and "Show previous / next lyric line") and **Lyrics** (big line-by-line view).
+- YouTube titles are cleaned before searching ("Artist, Guest - Artist – Song | Prod. X (Official Music Video) | Label" becomes Artist / Song), several readings
+  are tried, then a free-text search. **Search for lyrics again** in Settings > Media forgets an earlier miss. Lines still work when the length is
+  unknown (`estimated`).
 
 ### Animation speed
 `requestAnimationFrame` in mods is capped to `vw.fps` (Settings > Performance > Mod animation speed: 15 / 30 / 60, default 30).
@@ -163,7 +167,13 @@ transparent. Glass text also works for fill-screen mods; only the optional panel
 
 ## Media API (player cards)
 Reads whatever is playing in **Apple Music**, **Spotify**, and **YouTube / YouTube Music** tabs in Chrome, Brave, Edge, Arc,
-Vivaldi, Opera, Chromium or Safari. Sources are switched on/off in Settings > Media. No network permission is needed:
+Vivaldi, Opera, Chromium or Safari (Firefox cannot be read). Sources are switched on/off in Settings > Media.
+
+**Browsers.** Without any setup, play / pause is taken from the sound the browser makes (macOS 14.2+) and the timeline is counted
+from the moment the video starts, so lyrics follow along (`estimated: true`; use Settings > Media > Timing if they are early or late, and it
+drifts if you seek). For the exact position, duration, seeking and controls turn on *Allow JavaScript from Apple Events*: press
+**Turn on browser scripting** in Settings > Media, or do it by hand (Chrome-family: View > Developer; Safari: Develop menu, or Safari Settings >
+Developer, after enabling Safari Settings > Advanced > Show features for web developers). No network permission is needed:
 the app downloads the artwork itself and hands it to the mod as a data URL.
 
 ```js
@@ -174,6 +184,8 @@ const m = vw.media;   // null when nothing is playing, otherwise:
 //   position, duration (seconds, duration 0 = unknown/live), progress (0..1),   // position ticks live, read it every frame
 //   trackID (changes with the track), url,
 //   canControl, canSeek,
+//   estimated (true when the browser blocks scripting: play/pause comes from the sound the browser makes and the
+//              position is counted by Dynawall; duration is 0 and canControl is false until scripting is allowed),
 //   artwork (data:image/jpeg URL or null while loading), color ("#RRGGBB" from the artwork), artworkAspect (1 = square, ~1.78 = video thumbnail) }
 
 vw.onMedia(m => { /* track, play/pause or artwork changed. Not called for position ticks. m may be null */ });
