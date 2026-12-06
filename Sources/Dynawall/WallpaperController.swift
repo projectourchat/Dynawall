@@ -124,7 +124,6 @@ final class WallpaperWindow: NSWindow {
         contentView = container
         setFrame(screen.frame, display: true)
         applyVisibility(store)
-        bd.attach(self)
 
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: self, queue: .main) { [weak self] _ in
