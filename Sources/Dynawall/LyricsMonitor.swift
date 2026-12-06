@@ -15,6 +15,61 @@ struct LyricsInfo: Codable, Equatable {
     var lines: [LyricLine]
     var plain: String
     var source: String
+    var duration: Double = 0   // length of the song these lyrics were timed for (seconds), 0 = unknown
+}
+
+/// What a lyrics source is asked about.
+struct LyricsQuery {
+    var trackID: String, title: String, artist: String, album: String
+    var duration: Double, source: String
+}
+
+/// A place lyrics can come from. Implement this and call `LyricsMonitor.shared.register(_:)` to add one.
+/// `lyrics(for:)` runs on a background thread; return nil when the source has nothing for that song.
+/// Sources are asked in the order they were registered, before LRCLIB. `LyricsMonitor.info(fromLRC:...)` turns LRC text into a `LyricsInfo`.
+protocol LyricsProvider: AnyObject {
+    var id: String { get }
+    var title: String { get }
+    func lyrics(for q: LyricsQuery) -> LyricsInfo?
+}
+
+/// Reads `.lrc` (or plain `.txt`) files the user or a mod drops in ~/Library/Application Support/Dynawall/Lyrics/Local/.
+/// The file name is "Artist - Title.lrc" or just "Title.lrc" (case, spaces and punctuation do not matter).
+final class LocalLRCProvider: LyricsProvider {
+    let id = "local"
+    let title = "Local .lrc files"
+
+    static var folder: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let d = base.appendingPathComponent("Dynawall/Lyrics/Local", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private static func norm(_ s: String) -> String {
+        String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map { Character($0) })
+    }
+
+    func lyrics(for q: LyricsQuery) -> LyricsInfo? {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil) else { return nil }
+        let usable = files.filter { ["lrc", "txt"].contains($0.pathExtension.lowercased()) }
+        if usable.isEmpty { return nil }
+        var wanted = Set<String>()
+        var pairs = LyricsMonitor.candidates(artist: q.artist, title: q.title, source: q.source)
+        pairs.append((q.artist, q.title))
+        for c in pairs {
+            let t = Self.norm(c.title), a = Self.norm(c.artist)
+            if t.isEmpty { continue }
+            wanted.insert(t); wanted.insert(a + t); wanted.insert(t + a)
+        }
+        for f in usable where wanted.contains(Self.norm(f.deletingPathExtension().lastPathComponent)) {
+            if let text = try? String(contentsOf: f, encoding: .utf8),
+               let info = LyricsMonitor.info(fromLRC: text, trackID: q.trackID, source: "Local file", duration: q.duration) {
+                return info
+            }
+        }
+        return nil
+    }
 }
 
 /// Finds the lyrics of the song that NowPlayingMonitor reports, from LRCLIB (https://lrclib.net, free, no key).
@@ -24,6 +79,15 @@ final class LyricsMonitor: ObservableObject {
 
     @Published private(set) var lyrics: LyricsInfo? = nil
     @Published private(set) var status = "Off"
+    /// Machine-readable version of `status` (mods get it as dy.lyricsState):
+    /// "off", "idle" (nothing playing), "searching", "found", "instrumental", "plain" (found, no timing), "none", "ad"
+    @Published private(set) var state = "off"
+    /// True while synced lyrics are on screen, so the player is asked for its position more often (keeps lines on the beat).
+    var wantsFastClock: Bool { enabled && lyrics?.synced == true }
+    /// Extra sources, asked before LRCLIB (see `LyricsProvider`). Add yours with `register(_:)`.
+    private(set) var providers: [LyricsProvider] = [LocalLRCProvider()]
+    /// Lyrics a mod (or other code) supplied for a track; they win over every source until the app quits.
+    private var overrides: [String: LyricsInfo] = [:]
     @Published var enabled: Bool {
         didSet {
             UserDefaults.standard.set(enabled, forKey: "lyrics.enabled")
@@ -59,6 +123,7 @@ final class LyricsMonitor: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.handle(NowPlayingMonitor.shared.media) }
             .store(in: &bag)
+        state = enabled ? "idle" : "off"
         status = enabled ? "Nothing playing" : "Off"
     }
 
@@ -67,37 +132,71 @@ final class LyricsMonitor: ObservableObject {
     /// Looks again for the current song, ignoring anything remembered (also forgets an earlier "not found").
     func retry() { currentKey = ""; handle(NowPlayingMonitor.shared.media, fresh: true) }
 
+    /// Adds a lyrics source (main thread). It is asked before LRCLIB for every new song.
+    func register(_ p: LyricsProvider) {
+        guard !providers.contains(where: { $0.id == p.id }) else { return }
+        providers.append(p)
+        retry()
+    }
+
+    /// Sets the lyrics of one track by hand (used by the mod API `dy.ports.lyrics.provide`).
+    /// Shows at once if that track is the one playing, and survives "Search again" until the app quits.
+    func provide(_ info: LyricsInfo) {
+        guard !info.trackID.isEmpty, info.synced ? !info.lines.isEmpty : true else { return }
+        overrides[info.trackID] = info
+        if overrides.count > 40, let drop = overrides.keys.first(where: { $0 != info.trackID }) { overrides[drop] = nil }
+        if let m = NowPlayingMonitor.shared.media, m.trackID == info.trackID, enabled { apply(info, for: m) }
+    }
+
+    /// Forgets a hand-made override and looks the song up normally again.
+    func clearOverride(trackID: String) {
+        overrides[trackID] = nil
+        if NowPlayingMonitor.shared.media?.trackID == trackID { retry() }
+    }
+
+    private func setState(_ st: String, _ text: String) { if state != st { state = st }; if status != text { status = text } }
+
+    private func apply(_ r: LyricsInfo, for m: MediaInfo) {
+        lyrics = r
+        if r.instrumental { setState("instrumental", "Instrumental") }
+        else if r.synced { setState("found", "Synced lyrics (\(r.lines.count) lines) · \(r.source)") }
+        else { setState("plain", "Lyrics found, but without timing") }
+    }
+
     private func handle(_ m: MediaInfo?, fresh: Bool = false) {
         guard enabled else {
             if lyrics != nil { lyrics = nil }
-            status = "Off"
+            setState("off", "Off")
             return
         }
         guard let m = m, !m.title.isEmpty else {
             currentKey = ""
             if lyrics != nil { lyrics = nil }
-            status = "Nothing playing"
+            setState("idle", "Nothing playing")
             return
         }
         let key = m.trackID + "|" + m.title
         if key == currentKey { return }
         currentKey = key
         if lyrics != nil { lyrics = nil }
-        if m.isAd { status = "Ad playing"; return }
-        status = "Looking for lyrics…"
+        if m.isAd { setState("ad", "Ad playing"); return }
+        if let o = overrides[m.trackID] { apply(o, for: m); return }
+        setState("searching", "Looking for lyrics…")
         let q = Query(trackID: m.trackID, title: m.title, artist: m.artist, album: m.album,
                       duration: m.duration, source: m.source)
+        let extra = providers
         queue.async { [weak self] in
             guard let self = self else { return }
-            let result = self.lookup(q, fresh: fresh)
+            let result = self.lookup(q, fresh: fresh, extra: extra)
             DispatchQueue.main.async {
                 guard self.currentKey == key else { return }          // the song changed meanwhile
-                self.lyrics = result
+                if let o = self.overrides[m.trackID] { self.apply(o, for: m); return }   // a mod supplied lyrics meanwhile
                 if let r = result {
-                    self.status = r.instrumental ? "Instrumental" : (r.synced ? "Synced lyrics (\(r.lines.count) lines)" : "Lyrics found, but without timing")
+                    self.apply(r, for: m)
                 } else {
+                    self.lyrics = nil
                     let (a, t) = Self.clean(artist: m.artist, title: m.title, source: m.source)
-                    self.status = "No lyrics found for “\(t.isEmpty ? m.title : t)”" + (a.isEmpty ? "" : " by \(a)")
+                    self.setState("none", "No lyrics found for “\(t.isEmpty ? m.title : t)”" + (a.isEmpty ? "" : " by \(a)"))
                 }
             }
         }
@@ -120,10 +219,15 @@ final class LyricsMonitor: ObservableObject {
         return cacheDir.appendingPathComponent(String(h, radix: 16) + ".json")
     }
 
-    private func lookup(_ q: Query, fresh: Bool = false) -> LyricsInfo? {
+    private func lookup(_ q: Query, fresh: Bool = false, extra: [LyricsProvider] = []) -> LyricsInfo? {
+        // 0. registered sources (local .lrc files, anything added with register(_:)) win over the internet
+        let lq = LyricsQuery(trackID: q.trackID, title: q.title, artist: q.artist, album: q.album, duration: q.duration, source: q.source)
+        for p in extra {
+            if var i = p.lyrics(for: lq) { i.trackID = q.trackID; if i.duration <= 0 { i.duration = q.duration }; return i }
+        }
         let cands = Self.candidates(artist: q.artist, title: q.title, source: q.source)
         guard let first = cands.first else { return nil }
-        let sig = ("v2|" + first.artist + "|" + first.title + "|" + String(Int(q.duration / 3))).lowercased()
+        let sig = ("v3|" + first.artist + "|" + first.title + "|" + String(Int(q.duration / 3))).lowercased()
         if !fresh {
             if var hit = memory[sig] { hit.trackID = q.trackID; return hit }
             let file = cacheFile(sig)
@@ -247,19 +351,35 @@ final class LyricsMonitor: ObservableObject {
 
     private static func build(_ h: Hit, trackID: String) -> LyricsInfo? {
         let plain = h.plainLyrics ?? ""
+        let dur = h.duration ?? 0
         if let s = h.syncedLyrics, !s.isEmpty {
             let lines = parseLRC(s)
             if !lines.isEmpty {
                 return LyricsInfo(trackID: trackID, synced: true, instrumental: false, lines: lines,
-                                  plain: plain, source: "LRCLIB")
+                                  plain: plain, source: "LRCLIB", duration: dur)
             }
         }
         if h.instrumental == true {
-            return LyricsInfo(trackID: trackID, synced: false, instrumental: true, lines: [], plain: "", source: "LRCLIB")
+            return LyricsInfo(trackID: trackID, synced: false, instrumental: true, lines: [], plain: "", source: "LRCLIB", duration: dur)
         }
         guard !plain.isEmpty else { return nil }
         let lines = plain.split(whereSeparator: \.isNewline).map { LyricLine(t: 0, text: String($0)) }
-        return LyricsInfo(trackID: trackID, synced: false, instrumental: false, lines: lines, plain: plain, source: "LRCLIB")
+        return LyricsInfo(trackID: trackID, synced: false, instrumental: false, lines: lines, plain: plain, source: "LRCLIB", duration: dur)
+    }
+
+    /// For lyrics sources: turns LRC text ("[01:23.45] line", or plain text) into a `LyricsInfo`.
+    static func info(fromLRC text: String, trackID: String, source: String, duration: Double = 0) -> LyricsInfo? {
+        let lines = parseLRC(text)
+        if !lines.isEmpty {
+            let plain = lines.map { $0.text }.joined(separator: "\n")
+            return LyricsInfo(trackID: trackID, synced: true, instrumental: false, lines: lines, plain: plain, source: source, duration: duration)
+        }
+        let plainLines = text.split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !plainLines.isEmpty else { return nil }
+        return LyricsInfo(trackID: trackID, synced: false, instrumental: false,
+                          lines: plainLines.map { LyricLine(t: 0, text: $0) },
+                          plain: plainLines.joined(separator: "\n"), source: source, duration: duration)
     }
 
     // MARK: parsing

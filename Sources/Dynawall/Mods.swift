@@ -251,6 +251,21 @@ final class ModLibrary: ObservableObject {
             if a.runModal() != .alertFirstButtonReturn { return .failure(.msg("Import cancelled")) }
         }
 
+        let asks: [(String, String, String)] = [
+            ("lyrics.write", "wants to change the lyrics",
+             "This mod can supply lyrics for the song that is playing and change the lyrics timing, which every mod and Settings > Media then use. Only allow this for mods you trust."),
+            ("bus", "wants to talk to other mods",
+             "This mod can send and receive messages to and from your other mods. Only allow this for mods you trust.")
+        ]
+        for (perm, title, text) in asks where m.permissions?.contains(perm) == true {
+            let a = NSAlert()
+            a.messageText = "\"\(m.name)\" \(title)"
+            a.informativeText = text
+            a.addButton(withTitle: "Allow & Import")
+            a.addButton(withTitle: "Cancel")
+            if a.runModal() != .alertFirstButtonReturn { return .failure(.msg("Import cancelled")) }
+        }
+
         let dest = modsDir.appendingPathComponent(m.id)
         do {
             try? fm.removeItem(at: dest)

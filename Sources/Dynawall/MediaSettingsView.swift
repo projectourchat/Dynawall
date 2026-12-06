@@ -13,7 +13,7 @@ struct MediaSettingsView: View {
 
     /// The position keeps moving between publishes (the monitor only publishes when it jumps).
     private func position(_ m: MediaInfo) -> Double {
-        m.position + (m.playing ? now.timeIntervalSince(monitor.positionStamp) : 0)
+        m.position + (m.playing ? now.timeIntervalSince(monitor.positionStamp) * m.rate : 0)
     }
 
     private func decodeArt(_ a: MediaArtwork?) -> NSImage? {
@@ -113,8 +113,13 @@ struct MediaSettingsView: View {
                             Slider(value: $lyrics.offset, in: -5...5, step: 0.1)
                             Text(String(format: "%+.1f s", lyrics.offset)).frame(width: 52)
                         }
-                        Button("Search for lyrics again") { lyrics.retry() }
-                            .disabled(!lyrics.enabled || monitor.media == nil)
+                        HStack {
+                            Button("Search for lyrics again") { lyrics.retry() }
+                                .disabled(!lyrics.enabled || monitor.media == nil)
+                            Button("Open local lyrics folder") { NSWorkspace.shared.open(LocalLRCProvider.folder) }
+                        }
+                        Text("Own timing file? Put \"Artist - Title.lrc\" in that folder and press Search again; it is used before LRCLIB.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         Text("Positive = lyrics appear earlier. Lyrics come from LRCLIB (lrclib.net): only the song's title, artist, album and length are sent there. Mods read them through vw.lyrics and vw.lyric.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)

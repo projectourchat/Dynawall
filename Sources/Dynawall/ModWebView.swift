@@ -9,13 +9,99 @@ enum ModAPI {
     (function(){
       const L = {opt: [], sys: [], aud: [], med: [], rot: [], lyr: []};
       let lastMedia = 'null', lastShape = 'null';
-      const fireMedia = () => L.med.forEach(f => { try { f(window.vw.media); } catch (e) { console.error(e); } });
-      const ok = () => window.vw.permissions.indexOf('media.control') >= 0;
+      const can = p => window.vw.permissions.indexOf(p) >= 0;
+      const ok = () => can('media.control');
       const setVar = (st, k, v) => { st.setProperty('--vw-' + k, v); st.setProperty('--dy-' + k, v); };
-      const send = (c, a) => {
-        try { window.webkit.messageHandlers.vw.postMessage({t: 'media', c: c, a: a === undefined ? null : a}); return true; }
+      const post = (t, c, a) => {
+        try { window.webkit.messageHandlers.vw.postMessage({t: t, c: c, a: a === undefined ? null : a}); return true; }
         catch (e) { return false; }
       };
+      const send = (c, a) => post('media', c, a);
+
+      // ---- hooks: events (observe) and filters (modify what THIS mod sees). Both are local to the mod's page, no permission needed.
+      const H = {}, F = {}, P = [];
+      let loopOn = false, lastLine = -2, lastLineTrack = '', lastState = '', fired = '';
+      const off = (e, f) => { const a = H[e]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } };
+      const emit = (e, d) => { (H[e] || []).slice().forEach(f => { try { f(d); } catch (x) { console.error(x); } }); };
+      const on = (e, f) => {
+        if (typeof f !== 'function') return () => {};
+        (H[e] = H[e] || []).push(f);
+        if (e === 'line' || e === 'tick') loop();
+        return () => off(e, f);
+      };
+      const filt = (n, v, a, b) => {
+        const fs = F[n]; if (!fs || !fs.length) return v;
+        for (const f of fs.slice()) { try { const r = f(v, a, b); if (r !== undefined) v = r; } catch (x) { console.error(x); } }
+        return v;
+      };
+      const hasF = n => !!(F[n] && F[n].length);
+      const hooks = {
+        // Events: 'media' 'track' 'play' 'pause' 'seek' 'artwork' 'lyrics' 'lyricsState' 'line' 'tick' + anything you emit() yourself.
+        on: on, off: off, emit: emit,
+        once(e, f) { const u = on(e, d => { u(); f(d); }); return u; },
+        // Filters: 'media' (media) 'position' (seconds, media) 'lyrics' (lyrics, media) 'lyric' (lyric, media).
+        // Return the new value (or nothing to keep it). Only this mod is affected.
+        filter(n, f) { if (typeof f !== 'function') return () => {}; (F[n] = F[n] || []).push(f); return () => hooks.unfilter(n, f); },
+        unfilter(n, f) { const a = F[n]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } }
+      };
+      // One frame loop, only while somebody listens to 'line' or 'tick'.
+      function loop() {
+        if (loopOn) return; loopOn = true;
+        const step = () => {
+          requestAnimationFrame(step);
+          const v = window.vw; if (!v || v.paused) return;
+          const wantTick = H.tick && H.tick.length, wantLine = H.line && H.line.length;
+          if (!wantTick && !wantLine) return;
+          const m = v.media, l = v.lyric;
+          if (wantTick) emit('tick', {media: m, lyric: l});
+          if (wantLine) {
+            const idx = l && l.synced ? l.index : -1, tid = m ? m.trackID : '';
+            if (idx !== lastLine || tid !== lastLineTrack) { lastLine = idx; lastLineTrack = tid; emit('line', l ? Object.assign({trackID: tid}, l) : null); }
+          }
+        };
+        requestAnimationFrame(step);
+      }
+      const fireMedia = () => {
+        L.med.forEach(f => { try { f(window.vw.media); } catch (e) { console.error(e); } });
+        emit('media', window.vw.media);
+      };
+
+      // ---- LRC text -> [{t, text}]
+      const lrcTime = tag => { const m = /^(\d+):(\d+(?:[.:]\d+)?)$/.exec(tag.trim()); return m ? (+m[1]) * 60 + parseFloat(m[2].replace(':', '.')) : null; };
+      const parseLRC = text => {
+        const out = []; let shift = 0;
+        String(text || '').split(/\r?\n/).forEach(raw => {
+          let s = raw.trim(); const ts = [];
+          while (s[0] === '[') {
+            const c = s.indexOf(']'); if (c < 0) break;
+            const tag = s.slice(1, c), t = lrcTime(tag);
+            if (t === null) { if (/^offset:/i.test(tag)) shift = parseFloat(tag.slice(7)) || 0; if (!ts.length) return; break; }
+            ts.push(t); s = s.slice(c + 1).trim();
+          }
+          if (!ts.length) return;
+          ts.forEach(t => out.push({t: Math.max(0, t - shift / 1000), text: s}));
+        });
+        return out.sort((a, b) => a.t - b.t);
+      };
+      // anything a mod may hand over (LRC text, [{t,text}], {lines, synced, instrumental}) -> the shape of vw.lyrics
+      const asLyrics = (x, id, src, dur) => {
+        if (x === null || x === undefined || x === false) return null;
+        if (typeof x === 'string') {
+          const lines = parseLRC(x);
+          if (lines.length) return {trackID: id, synced: true, instrumental: false, lines: lines, plain: lines.map(l => l.text).join('\n'), source: src, duration: dur || 0};
+          const pl = x.split(/\r?\n/).map(t => t.trim()).filter(Boolean);
+          return pl.length ? {trackID: id, synced: false, instrumental: false, lines: pl.map(t => ({t: 0, text: t})), plain: pl.join('\n'), source: src, duration: dur || 0} : null;
+        }
+        if (Array.isArray(x)) x = {lines: x};
+        if (x.instrumental) return {trackID: id, synced: false, instrumental: true, lines: [], plain: '', source: src, duration: dur || 0};
+        if (typeof x.lrc === 'string') return asLyrics(x.lrc, id, x.source || src, x.duration || dur);
+        const lines = (x.lines || []).filter(l => l && l.text !== undefined).map(l => ({t: Math.max(0, +l.t || 0), text: String(l.text)}));
+        if (!lines.length) return null;
+        const synced = x.synced === undefined ? lines.some(l => l.t > 0) : !!x.synced;
+        if (synced) lines.sort((a, b) => a.t - b.t);
+        return {trackID: id, synced: synced, instrumental: false, lines: lines, plain: lines.map(l => l.text).join('\n'), source: x.source || src, duration: x.duration || dur || 0};
+      };
+
       // Caps requestAnimationFrame to vw.fps (Settings > Performance), so a mod that draws 60 times a second
       // does not keep an Intel GPU busy. All callbacks of one frame share one decision.
       const raf0 = window.requestAnimationFrame.bind(window), caf0 = window.cancelAnimationFrame.bind(window);
@@ -45,18 +131,32 @@ enum ModAPI {
         system: {cpu: 0, memory: 0, battery: null, charging: false},
         paused: false,
         audio: null,
-        _media: null, _mediaAt: 0, _art: null,
+        _media: null, _mediaBase: 0, _art: null, _ovr: null,
         get time() { return new Date(); },
+        // The player's position is true at `_mediaBase` (a performance.now() time that Dynawall back-dates to when the player was
+        // actually asked), and runs on from there at the playback rate. Read it every frame; it is never stale.
         get media() {
           const m = this._media;
           if (!m) return null;
+          const rate = m.rate > 0 ? m.rate : 1;
           let p = m.position;
-          if (m.playing) { p += (Date.now() - this._mediaAt) / 1000; if (m.duration > 0) p = Math.min(m.duration, p); }
+          if (m.playing) p += ((performance.now() - this._mediaBase) / 1000) * rate;
+          let dur = m.duration, durSrc = dur > 0 ? 'player' : '';
+          if (!(dur > 0) && !m.live) {   // the player gave no length: use the one the lyrics were timed for
+            const Ly = this.lyrics;
+            if (Ly && Ly.trackID === m.trackID && Ly.duration > 0) { dur = Ly.duration; durSrc = 'lyrics'; }
+          }
+          if (dur > 0) p = Math.min(dur, p);
           const a = this._art && this._art.id === m.trackID ? this._art : null;
-          return {source: m.source, app: m.app, kind: m.kind, title: m.title, artist: m.artist, album: m.album,
-                  playing: m.playing, duration: m.duration, position: p, progress: m.duration > 0 ? p / m.duration : 0,
+          let out = {source: m.source, app: m.app, kind: m.kind, title: m.title, artist: m.artist, album: m.album,
+                  playing: m.playing, duration: dur, durationSource: durSrc, position: Math.max(0, p), progress: dur > 0 ? Math.max(0, p) / dur : 0,
+                  rate: rate, live: !!m.live,
                   trackID: m.trackID, url: m.url, canControl: m.canControl, canSeek: m.canSeek, isAd: m.isAd, estimated: !!m.estimated,
                   artwork: a ? a.url : null, color: a ? a.color : null, artworkAspect: a ? a.aspect : 1};
+          if (this._ovr) out = Object.assign(out, this._ovr);
+          if (hasF('position')) { const q = +filt('position', out.position, out); if (isFinite(q)) { out.position = Math.max(0, q); if (out.duration > 0) out.progress = Math.min(1, out.position / out.duration); } }
+          if (hasF('media')) out = filt('media', out) || out;
+          return out;
         },
         // Playback control. Needs "media.control" in the manifest permissions; returns false if it was not granted.
         player: {
@@ -70,28 +170,41 @@ enum ModAPI {
         },
         // Called when the track, play state or artwork changes (not on every position tick).
         onMedia(f) { L.med.push(f); },
-        _artwork(a) { this._art = a || null; fireMedia(); },
+        _artwork(a) { this._art = a || null; fireMedia(); emit('artwork', a || null); },
         // Lyrics of the playing song (found by Dynawall, no network access needed in the mod):
-        //   vw.lyrics = null | {trackID, synced, instrumental, lines: [{t, text}], plain, source, offset}
+        //   vw.lyrics = null | {trackID, synced, instrumental, lines: [{t, text}], plain, source, offset, duration}
+        //   vw.lyricsState = 'off' | 'idle' | 'searching' | 'found' | 'plain' | 'instrumental' | 'none' | 'ad'
         //   vw.lyric  = null | {synced, index, text, prev, next, start, end, progress}  (the line to show right now)
         //   vw.onLyrics(fn)  called when lyrics arrive or change (fn gets vw.lyrics)
-        lyrics: null, _lyOff: 0,
+        lyrics: null, lyricsState: 'idle', _lyOff: 0,
         get lyric() {
           const l = this.lyrics, m = this.media;
           if (!l || !m || l.trackID !== m.trackID) return null;
-          if (!l.synced || !l.lines.length) return {synced: false, index: -1, text: '', prev: '', next: '', start: 0, end: 0, progress: 0};
-          const ls = l.lines, p = m.position + this._lyOff;
-          let lo = 0, hi = ls.length - 1, i = -1;
-          while (lo <= hi) { const mid = (lo + hi) >> 1; if (ls[mid].t <= p) { i = mid; lo = mid + 1; } else hi = mid - 1; }
-          const cur = i >= 0 ? ls[i] : null, nx = ls[i + 1] || null;
-          const start = cur ? cur.t : 0, end = nx ? nx.t : (m.duration > start ? m.duration : start + 5);
-          return {synced: true, index: i, text: cur ? cur.text : '', prev: i > 0 ? ls[i - 1].text : '', next: nx ? nx.text : '',
-                  start: start, end: end, progress: Math.max(0, Math.min(1, (p - start) / Math.max(0.01, end - start)))};
+          let out;
+          if (!l.synced || !l.lines.length) out = {synced: false, index: -1, text: '', prev: '', next: '', start: 0, end: 0, progress: 0};
+          else {
+            const ls = l.lines, p = m.position + this._lyOff;
+            let lo = 0, hi = ls.length - 1, i = -1;
+            while (lo <= hi) { const mid = (lo + hi) >> 1; if (ls[mid].t <= p) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+            const cur = i >= 0 ? ls[i] : null, nx = ls[i + 1] || null;
+            const start = cur ? cur.t : 0, end = nx ? nx.t : (m.duration > start ? m.duration : start + 5);
+            out = {synced: true, index: i, text: cur ? cur.text : '', prev: i > 0 ? ls[i - 1].text : '', next: nx ? nx.text : '',
+                   start: start, end: end, progress: Math.max(0, Math.min(1, (p - start) / Math.max(0.01, end - start)))};
+          }
+          return hasF('lyric') ? (filt('lyric', out, m) || out) : out;
         },
         onLyrics(f) { L.lyr.push(f); },
-        _lyrics(l, off) {
-          this.lyrics = l ? Object.assign({offset: off || 0}, l) : null; this._lyOff = +off || 0;
+        _lyrics(l, off, st) {
+          let x = l ? Object.assign({offset: off || 0}, l) : null;
+          if (hasF('lyrics')) { const r = filt('lyrics', x, this._media ? this.media : null); if (r !== undefined) x = r; }
+          this.lyrics = x; this._lyOff = +off || 0;
+          const state = st || (x ? (x.instrumental ? 'instrumental' : x.synced ? 'found' : 'plain') : 'none');
+          const stateChanged = state !== this.lyricsState; this.lyricsState = state;
           L.lyr.forEach(f => { try { f(this.lyrics); } catch (e) { console.error(e); } });
+          emit('lyrics', this.lyrics);
+          if (stateChanged) emit('lyricsState', state);
+          if (state === 'searching' && this._media) triedProviders.delete(this._media.trackID);
+          if (state === 'none') runProviders();
         },
         onOptionChanged(f) { L.opt.push(f); },
         onUpdate(f) { L.sys.push(f); },
@@ -198,15 +311,119 @@ enum ModAPI {
           this.system = s.system; this.paused = s.paused;
           const k = JSON.stringify(s.media || null);
           if (k !== lastMedia) {
-            lastMedia = k; this._media = s.media || null; this._mediaAt = Date.now();
-            const m = this._media;
+            lastMedia = k;
+            const prev = this._media, before = prev ? this.media : null;
+            const m = s.media || null;
+            this._media = m;
+            // back-date the clock to the moment the player was asked (m.at, epoch ms), so a slow reply does not make lyrics late
+            const age = m && m.at ? Math.max(0, Math.min(15000, Date.now() - m.at)) : 0;
+            this._mediaBase = performance.now() - age;
             const shape = m ? [m.source, m.trackID, m.title, m.artist, m.playing, m.isAd, m.canControl].join('|') : 'null';
-            if (shape !== lastShape) { lastShape = shape; fireMedia(); }
+            const trackChanged = !prev !== !m || (prev && m && prev.trackID !== m.trackID);
+            if (!trackChanged && prev && m && before) {
+              const now = this.media;
+              if (prev.playing === m.playing && Math.abs(now.position - before.position) > 1.5) emit('seek', {from: before.position, to: now.position, media: now});
+            }
+            if (shape !== lastShape) {
+              lastShape = shape; fireMedia();
+              if (trackChanged) { emit('track', this.media); lastLine = -2; }
+              else if (prev && m && prev.playing !== m.playing) emit(m.playing ? 'play' : 'pause', this.media);
+            }
           }
           L.sys.forEach(f => f(this.system));
-        }
+        },
       };
       window.dy = window.vw;   // Dynawall name for the same API; `vw` keeps working for existing mods
+
+      // ---- providers a mod can register: asked when Dynawall's own search found no lyrics for the song
+      const triedProviders = new Set();
+      async function runProviders() {
+        const v = window.vw, m0 = v._media;
+        if (!m0 || !P.length || triedProviders.has(m0.trackID)) return;
+        const id = m0.trackID; triedProviders.add(id);
+        for (const p of P.slice()) {
+          try {
+            const r = await p.fn(v.media);
+            if (!v._media || v._media.trackID !== id) return;       // the song changed while waiting
+            const info = asLyrics(r, id, p.name, 0);
+            if (info) { ports.lyrics.provide(info, {trackID: id, source: p.name}); return; }
+          } catch (e) { console.error(e); }
+        }
+      }
+
+      // ---- ports: the extension surface for mod developers (window.dy.ports, also window.dy.hooks)
+      // Reading and local changes need no permission. Changes that every mod sees need a manifest permission:
+      //   "lyrics.write" (provide / setOffset / clear / retry),  "bus" (publish / subscribe),  "media.control" (player).
+      const subs = {};
+      const ports = {
+        version: 2,
+        hooks: hooks,
+        has(feature) { return ['hooks', 'filters', 'lyrics.provide', 'lyrics.provider', 'bus', 'media.override', 'clock.at', 'lyrics.state'].indexOf(feature) >= 0; },
+        media: {
+          get() { return window.vw.media; },
+          onChange(f) { return hooks.on('media', f); },
+          // This mod only: shift the position it sees (seconds), or replace fields of media (title, artist, ...). null removes it.
+          setLocalOffset(sec) { const o = +sec || 0; hooks.unfilter('position', ports._posF); ports._posF = null; if (o) { ports._posF = p => p + o; hooks.filter('position', ports._posF); } return o; },
+          override(patch) { window.vw._ovr = patch && typeof patch === 'object' ? Object.assign({}, patch) : null; fireMedia(); },
+          player: window.vw.player
+        },
+        lyrics: {
+          get() { return window.vw.lyrics; },
+          current() { return window.vw.lyric; },
+          get state() { return window.vw.lyricsState; },
+          onChange(f) { return hooks.on('lyrics', f); },
+          onLine(f) { return hooks.on('line', f); },
+          parseLRC: parseLRC,
+          // the line that is current at `sec` (seconds), for any time you like (for example to show upcoming lines)
+          lineAt(sec) {
+            const l = window.vw.lyrics; if (!l || !l.synced) return null;
+            const ls = l.lines; let lo = 0, hi = ls.length - 1, i = -1;
+            while (lo <= hi) { const mid = (lo + hi) >> 1; if (ls[mid].t <= sec) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+            return i < 0 ? null : {index: i, t: ls[i].t, text: ls[i].text};
+          },
+          getOffset() { return window.vw._lyOff; },
+          // Global (every mod and Settings > Media > Timing): seconds, positive = lines appear earlier. Needs "lyrics.write".
+          setOffset(sec) { return can('lyrics.write') && isFinite(sec) && post('lyrics', 'offset', {value: +sec}); },
+          // Global: give Dynawall the lyrics of a song. `x` is LRC text, [{t, text}], or {lines, synced, instrumental, source, duration}.
+          // Needs "lyrics.write". Without it the lyrics are applied to this mod only. Returns true when sent / applied.
+          provide(x, opt) {
+            opt = opt || {};
+            const m = window.vw._media, id = opt.trackID || (m && m.trackID); if (!id) return false;
+            const info = asLyrics(x, id, opt.source || 'Mod', opt.duration || (m && m.duration) || 0);
+            if (!info) return false;
+            if (!can('lyrics.write')) {   // local only
+              if (m && m.trackID === id) window.vw._lyrics(info, window.vw._lyOff, info.instrumental ? 'instrumental' : info.synced ? 'found' : 'plain');
+              return true;
+            }
+            return post('lyrics', 'provide', {trackID: id, lines: info.lines, synced: info.synced, instrumental: info.instrumental,
+                                                source: info.source, duration: info.duration});
+          },
+          // Global: drop what a mod provided for this song and let Dynawall search again. Needs "lyrics.write".
+          clear() { const m = window.vw._media; return can('lyrics.write') && !!m && post('lyrics', 'clear', {trackID: m.trackID}); },
+          retry() { return can('lyrics.write') && post('lyrics', 'retry', {}); },
+          // fn(media) may return (or resolve to) lyrics in any of the provide() shapes, or nothing. Asked when Dynawall found none.
+          registerProvider(name, fn) {
+            if (typeof fn !== 'function') return () => {};
+            const p = {name: String(name || 'Mod'), fn: fn}; P.push(p);
+            if (window.vw.lyricsState === 'none') { triedProviders.delete(window.vw._media && window.vw._media.trackID); runProviders(); }
+            return () => { const i = P.indexOf(p); if (i >= 0) P.splice(i, 1); };
+          }
+        },
+        // Messages between mods. Needs "bus". Data must be JSON (64 KB max). A mod does not receive its own messages.
+        bus: {
+          publish(topic, data) { return can('bus') && typeof topic === 'string' && post('bus', 'pub', {topic: topic, data: data === undefined ? null : data}); },
+          subscribe(topic, f) {
+            if (!can('bus') || typeof f !== 'function') return () => {};
+            (subs[topic] = subs[topic] || []).push(f);
+            return () => { const a = subs[topic]; if (a) { const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } };
+          },
+          _in(msg) {
+            [subs[msg.topic] || [], subs['*'] || []].forEach(a => a.slice().forEach(f => { try { f(msg.data, {topic: msg.topic, from: msg.from}); } catch (e) { console.error(e); } }));
+          }
+        }
+      };
+      window.vw.hooks = hooks; window.vw.ports = ports; window.vw.apiVersion = 2;
+      window.vw._bus = msg => ports.bus._in(msg);
       document.addEventListener('DOMContentLoaded', () => window.vw._setGlass(window.vw.glass));
     })();
     """#
@@ -276,6 +493,9 @@ struct ModWebView: NSViewRepresentable {
         let conf = WKWebViewConfiguration()
         conf.userContentController = ucc
         context.coordinator.canControl = mod.manifest.permissions?.contains("media.control") == true
+        context.coordinator.canLyrics = mod.manifest.permissions?.contains("lyrics.write") == true
+        context.coordinator.canBus = mod.manifest.permissions?.contains("bus") == true
+        context.coordinator.modID = mod.id
         ucc.add(context.coordinator, name: "vw")
         let web = WKWebView(frame: .zero, configuration: conf)
         web.setValue(false, forKey: "drawsBackground")   // transparent
@@ -331,8 +551,13 @@ struct ModWebView: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler {
+        /// Every live mod page, so the message bus can reach them (weak: a closed mod drops out by itself).
+        static let live = NSHashTable<Coordinator>.weakObjects()
         weak var web: WKWebView?
+        var modID = ""
         var canControl = false
+        var canLyrics = false         // "lyrics.write": change lyrics / timing for every mod
+        var canBus = false            // "bus": talk to other mods
         private var sentArt = ""
         private var sentLyrics = ""
         private var pendingLyrics: String?
@@ -365,11 +590,64 @@ struct ModWebView: NSViewRepresentable {
         }
         private var bag = Set<AnyCancellable>()
 
-        /// Messages from the page. Media commands are only honoured for mods that declare "media.control".
+        /// Messages from the page. Every kind is checked against the permissions the mod declared in its manifest:
+        /// "media.control" (player), "lyrics.write" (lyrics / timing for everyone), "bus" (talk to other mods).
         func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
-            guard canControl, let d = m.body as? [String: Any], d["t"] as? String == "media",
-                  let cmd = d["c"] as? String else { return }
-            NowPlayingMonitor.shared.send(name: cmd, arg: (d["a"] as? NSNumber)?.doubleValue)
+            guard let d = m.body as? [String: Any], let t = d["t"] as? String else { return }
+            let arg = d["a"] as? [String: Any] ?? [:]
+            switch t {
+            case "media":
+                guard canControl, let cmd = d["c"] as? String else { return }
+                NowPlayingMonitor.shared.send(name: cmd, arg: (d["a"] as? NSNumber)?.doubleValue)
+            case "lyrics":
+                guard canLyrics, let cmd = d["c"] as? String else { return }
+                handleLyrics(cmd, arg)
+            case "bus":
+                guard canBus, let topic = arg["topic"] as? String, !topic.isEmpty, topic.count <= 80 else { return }
+                let msg = ["topic": topic, "from": modID, "data": arg["data"] ?? NSNull()] as [String: Any]
+                let json = ModAPI.json(msg)
+                guard json.utf8.count <= 65_536 else { return }
+                for other in Coordinator.live.allObjects where other !== self && other.canBus {
+                    other.web?.evaluateJavaScript("window.vw && vw._bus && vw._bus(\(json))")
+                }
+            default:
+                break
+            }
+        }
+
+        private func handleLyrics(_ cmd: String, _ a: [String: Any]) {
+            let mon = LyricsMonitor.shared
+            switch cmd {
+            case "offset":
+                if let v = (a["value"] as? NSNumber)?.doubleValue, v.isFinite { mon.offset = max(-10, min(10, v)) }
+            case "retry":
+                mon.retry()
+            case "clear":
+                if let id = a["trackID"] as? String, !id.isEmpty { mon.clearOverride(trackID: id) }
+            case "provide":
+                guard let id = a["trackID"] as? String, !id.isEmpty, id.count <= 300 else { return }
+                let src = String((a["source"] as? String ?? "Mod").prefix(40))
+                var dur = (a["duration"] as? NSNumber)?.doubleValue ?? 0
+                if !dur.isFinite || dur < 0 { dur = 0 }
+                if a["instrumental"] as? Bool == true {
+                    mon.provide(LyricsInfo(trackID: id, synced: false, instrumental: true, lines: [], plain: "", source: src, duration: dur))
+                    return
+                }
+                guard let arr = a["lines"] as? [[String: Any]], !arr.isEmpty, arr.count <= 4000 else { return }
+                var lines: [LyricLine] = []
+                for e in arr {
+                    guard let text = e["text"] as? String else { continue }
+                    let t = (e["t"] as? NSNumber)?.doubleValue ?? 0
+                    lines.append(LyricLine(t: (t.isFinite && t > 0) ? t : 0, text: String(text.prefix(500))))
+                }
+                guard !lines.isEmpty else { return }
+                let synced = (a["synced"] as? Bool) ?? lines.contains { $0.t > 0 }
+                if synced { lines.sort { $0.t < $1.t } }
+                mon.provide(LyricsInfo(trackID: id, synced: synced, instrumental: false, lines: lines,
+                                       plain: lines.map { $0.text }.joined(separator: "\n"), source: src, duration: dur))
+            default:
+                break
+            }
         }
 
         /// Sends the current cover art to the page when it changed (and the page is ready to take it).
@@ -391,11 +669,14 @@ struct ModWebView: NSViewRepresentable {
             let mon = LyricsMonitor.shared
             let l = mon.lyrics
             let off = mon.offset
-            let key = (l?.trackID ?? "") + "|" + String(l?.lines.count ?? 0) + "|" + String(off)
+            let st = mon.state
+            // anything that changes what a mod would show must change the key
+            let key = [l?.trackID ?? "", String(l?.lines.count ?? 0), l?.source ?? "", String(l?.plain.utf8.count ?? 0),
+                       String(l?.duration ?? 0), String(off), st].joined(separator: "|")
             guard key != sentLyrics, pendingLyrics != key else { return }
             pendingLyrics = key
             let arg = l.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) } ?? "null"
-            web.evaluateJavaScript("window.vw ? (vw._lyrics(\(arg), \(off)), 1) : 0") { [weak self] r, _ in
+            web.evaluateJavaScript("window.vw ? (vw._lyrics(\(arg), \(off), \(ModAPI.json([st]))[0]), 1) : 0") { [weak self] r, _ in
                 self?.pendingLyrics = nil
                 if (r as? NSNumber)?.intValue == 1 { self?.sentLyrics = key }
             }
@@ -403,6 +684,7 @@ struct ModWebView: NSViewRepresentable {
 
         func attach(_ w: WKWebView) {
             web = w
+            Coordinator.live.add(self)
             let secs = max(0.5, SettingsStore.shared.perf.glassFeedSeconds)
             let t = Timer(timeInterval: secs, repeats: true) { [weak self] _ in self?.feed() }
             t.tolerance = secs * 0.25
@@ -426,6 +708,10 @@ struct ModWebView: NSViewRepresentable {
                 .sink { [weak self] _ in self?.pushLyrics() }
                 .store(in: &bag)
             LyricsMonitor.shared.$offset
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.pushLyrics() }
+                .store(in: &bag)
+            LyricsMonitor.shared.$state
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.pushLyrics() }
                 .store(in: &bag)

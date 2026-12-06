@@ -102,9 +102,11 @@ Dynawall finds the lyrics of the song that `vw.media` reports (Apple Music, Spot
 them to mods, so a mod needs no network access. Only title, artist, album and length are sent to lrclib.net; results (and misses) are
 cached in `~/Library/Application Support/Dynawall/Lyrics/`. Switch it off, or adjust the timing, in Settings > Media > Lyrics.
 
-- `vw.lyrics` is `null` or `{trackID, synced, instrumental, lines: [{t, text}], plain, source, offset}`. `t` is seconds from the start.
+- `vw.lyrics` is `null` or `{trackID, synced, instrumental, lines: [{t, text}], plain, source, offset, duration}`. `t` is seconds from the start; `duration` is the length the lyrics were timed for (0 = unknown).
+- `vw.lyricsState` is `'off' | 'idle' | 'searching' | 'found' | 'plain' | 'instrumental' | 'none' | 'ad'`, so a mod can tell "still looking" from "nothing found".
 - `vw.lyric` is the line to show right now: `{synced, index, text, prev, next, start, end, progress}` (`progress` 0..1 inside the line).
   It follows `vw.media.position` and the user's timing offset by itself; read it from `requestAnimationFrame` or a timer.
+  Local `.lrc` files win over the internet: put `Artist - Title.lrc` in `~/Library/Application Support/Dynawall/Lyrics/Local/` (Settings > Media > Open local lyrics folder).
   `synced: false` means plain lyrics only (or no timeline, e.g. a live stream): use `vw.lyrics.plain` / `vw.lyrics.lines`.
 - `vw.onLyrics(fn)` runs when lyrics arrive, change or are cleared.
 - Built-ins that use it: **Player Card** (previous / current / next line, options "Show lyrics" and "Show previous / next lyric line") and **Lyrics** (big line-by-line view).
@@ -123,6 +125,80 @@ On older macOS use a virtual device such as BlackHole and pick "Input device".
 
 Keep the page background transparent. Two sample mods are included (Neon HUD Clock, Particle Field).
 
+
+## Ports for mod developers (`dy.hooks`, `dy.ports`)
+Everything below is available as `window.dy` (`dy.apiVersion` is `2`; `dy.ports.has("bus")` etc. lets a mod check a feature).
+**Reading and changes that only affect your own mod need no permission. Changes every mod would see need a manifest permission**,
+which the user is asked about on import:
+
+| permission | allows |
+|---|---|
+| `media.control` | `dy.player.*` (play, pause, next, previous, seek) |
+| `lyrics.write` | `ports.lyrics.provide / setOffset / clear / retry` for everyone |
+| `bus` | `ports.bus.publish / subscribe` (messages between mods) |
+| `network` | http(s) from the mod's own page (unchanged) |
+
+### Clock accuracy
+`dy.media.position` is true to a fraction of a second: Dynawall reads the player's position with decimals, stamps it with the moment the
+player was asked (the browser's own clock for YouTube), back-dates it for slow replies, runs it on at the playback `rate` and corrects it
+whenever the player disagrees by more than 0.25 s. While synced lyrics are showing it asks the player every second. A mod only has to read
+`dy.media.position` / `dy.lyric` each frame.
+
+### Hooks: `dy.hooks`
+```js
+const off = dy.hooks.on("line", l => { /* l = {trackID, index, text, prev, next, start, end, progress} or null */ });
+dy.hooks.once("track", m => {});   dy.hooks.off("line", fn);   dy.hooks.emit("my-event", data);   // your own events too
+```
+Events: `media` (track / play state / artwork changed), `track` (new song), `play`, `pause`, `seek` (`{from, to, media}`), `artwork`,
+`lyrics` (arrived / changed / cleared), `lyricsState`, `line` (the current lyric line changed), `tick` (every frame, `{media, lyric}`).
+`line` and `tick` run one animation loop for you, only while somebody listens.
+
+Filters change **what your mod sees** (other mods are not affected). Return the new value, or nothing to keep it:
+```js
+dy.hooks.filter("lyric", (lyric, media) => ({...lyric, text: lyric.text.toUpperCase()}));   // the current line
+dy.hooks.filter("lyrics", (lyrics, media) => lyrics);       // the whole lyrics object, before dy.lyrics is set
+dy.hooks.filter("position", (sec, media) => sec + 0.3);     // custom sync correction for this mod
+dy.hooks.filter("media", media => ({...media, title: media.title.replace(/\s*\(.*\)/, "")}));
+```
+`dy.hooks.filter` returns a function that removes the filter again (`dy.hooks.unfilter(name, fn)` does the same).
+
+### Media port: `dy.ports.media`
+`get()`, `onChange(fn)`, `setLocalOffset(sec)` (shift the position this mod sees), `override({title: "..."})` / `override(null)` (replace fields for this mod only), `player` (same as `dy.player`).
+
+### Lyrics port: `dy.ports.lyrics`
+```js
+const L = dy.ports.lyrics;
+L.get();  L.current();  L.state;  L.getOffset();       // read
+L.lineAt(83.5);                                         // {index, t, text} for any time, e.g. to show upcoming lines
+L.parseLRC("[00:12.30] text");                          // -> [{t: 12.3, text: "text"}]
+L.onChange(fn);  L.onLine(fn);                          // = hooks "lyrics" / "line"
+
+// needs "lyrics.write": every mod and Settings > Media see the result
+L.provide(lrcTextOrLinesOrObject, {source: "My site"});  // LRC text, [{t, text}], or {lines, synced, instrumental, duration}
+L.setOffset(0.4);  L.clear();  L.retry();
+
+// your own lyrics source: asked only when Dynawall found nothing (needs "network" for fetch)
+L.registerProvider("My source", async media => {
+  const r = await fetch("https://example.com/lrc?q=" + encodeURIComponent(media.artist + " " + media.title));
+  return r.ok ? await r.text() : null;                  // LRC text, [{t, text}], or null
+});
+```
+Without `lyrics.write`, `provide()` still works but only for your own mod.
+
+### Message bus: `dy.ports.bus` (needs `bus`)
+```js
+dy.ports.bus.publish("weather:update", {temp: 21});                        // JSON only, 64 KB max
+const off = dy.ports.bus.subscribe("weather:update", (data, info) => {});  // info = {topic, from: "<mod id>"}; "*" = every topic
+```
+A mod does not receive its own messages. Use it to let one mod feed another (a settings mod driving a player mod, a data mod driving widgets).
+
+### Native ports (Swift)
+- `MediaProvider` (`NowPlayingMonitor.providers`): another "now playing" source. Set `MediaCandidate.sampledAt` to when the position was read.
+- `LyricsProvider` + `LyricsMonitor.shared.register(_:)`: another lyrics source, asked before LRCLIB (`LocalLRCProvider` is the built-in example).
+  `LyricsMonitor.info(fromLRC:trackID:source:duration:)` builds the result from LRC text.
+- `LyricsMonitor.shared.provide(_:)` / `clearOverride(trackID:)`: set or drop lyrics by hand.
+
+The **Ports Inspector** sample mod (`dy.ports-inspector`) shows the live clock, the lyrics state and every event: start there.
 
 ## Mask Studio
 Menu bar icon > Mask Studio... (or the button under the foreground picker).
@@ -184,6 +260,8 @@ const m = vw.media;   // null when nothing is playing, otherwise:
 //   position, duration (seconds, duration 0 = unknown/live), progress (0..1),   // position ticks live, read it every frame
 //   trackID (changes with the track), url,
 //   canControl, canSeek,
+//   rate (playback speed, 1 = normal; position already runs at this speed), live (live stream),
+//   durationSource ("player" | "lyrics" | "": when the player gives no length, the length the lyrics were timed for is used),
 //   estimated (true when the browser blocks scripting: play/pause comes from the sound the browser makes and the
 //              position is counted by Dynawall; duration is 0 and canControl is false until scripting is allowed),
 //   artwork (data:image/jpeg URL or null while loading), color ("#RRGGBB" from the artwork), artworkAspect (1 = square, ~1.78 = video thumbnail) }

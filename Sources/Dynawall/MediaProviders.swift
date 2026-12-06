@@ -39,7 +39,7 @@ final class PlayerProvider: MediaProvider {
                 try
                     set ar to artwork url of t
                 end try
-                return st & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "|||" & (id of t) & "|||" & ((player position) as integer) & "|||" & (duration of t) & "|||" & ar
+                return st & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "|||" & (id of t) & "|||" & ((player position) as real) & "|||" & (duration of t) & "|||" & ar
             end tell
             """
         }
@@ -60,17 +60,25 @@ final class PlayerProvider: MediaProvider {
             try
                 set pid to persistent ID of t
             end try
-            return st & "|||" & (name of t) & "|||" & (artist of t) & "|||" & al & "|||" & pid & "|||" & ((player position) as integer) & "|||" & (d as integer) & "|||"
+            return st & "|||" & (name of t) & "|||" & (artist of t) & "|||" & al & "|||" & pid & "|||" & ((player position) as real) & "|||" & (d as real) & "|||"
         end tell
         """
     }
 
+    /// AppleScript prints reals with the system's decimal separator ("12,5" in some languages).
+    private static func number(_ s: String) -> Double? {
+        Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+    }
+
     func fetch() -> FetchResult {
+        let t0 = Date()
         let r = OSA.run(script)
+        // the player answers somewhere in the middle of the call (osascript start-up + reply), so the position belongs there
+        let sampled = t0.addingTimeInterval(Date().timeIntervalSince(t0) / 2)
         guard let out = r.out else { return FetchResult(candidates: [], note: OSA.explain(r.err, app: title)) }
         if out == "stopped" || out.isEmpty { return FetchResult(candidates: [], note: "Nothing playing") }
         let p = out.components(separatedBy: "|||")
-        guard p.count >= 7, let pos = Double(p[5]), var dur = Double(p[6]) else {
+        guard p.count >= 7, let pos = Self.number(p[5]), var dur = Self.number(p[6]) else {
             return FetchResult(candidates: [], note: "Unexpected reply from \(title)")
         }
         if isSpotify { dur /= 1000 }                       // Spotify reports milliseconds
@@ -83,7 +91,7 @@ final class PlayerProvider: MediaProvider {
                              trackID: tid, url: spotifyURL(tid),
                              canControl: true, canSeek: dur > 0 && !isAd, isAd: isAd)
         return FetchResult(candidates: [MediaCandidate(info: info, provider: id,
-                                                       artHints: art.isEmpty ? [] : [art], handle: "")],
+                                                       artHints: art.isEmpty ? [] : [art], handle: "", sampledAt: sampled)],
                            note: nil)
     }
 
@@ -165,7 +173,7 @@ final class BrowserProvider: MediaProvider {
 
     /// Runs inside the tab. Single quotes only, so it can sit inside an AppleScript string.
     private let probeJS = """
-    (function(){var v=document.querySelector('video.html5-main-video')||document.querySelector('video');if(!v)return '';var m=navigator.mediaSession&&navigator.mediaSession.metadata,a='';if(m&&m.artwork&&m.artwork.length){a=m.artwork[m.artwork.length-1].src}return JSON.stringify({t:m?m.title:'',a:m?m.artist:'',al:m?m.album:'',art:a,p:v.currentTime||0,d:isFinite(v.duration)?v.duration:0,pa:v.paused,ad:!!document.querySelector('.ad-showing'),live:v.duration===Infinity})})()
+    (function(){var v=document.querySelector('video.html5-main-video')||document.querySelector('video');if(!v)return '';var m=navigator.mediaSession&&navigator.mediaSession.metadata,a='';if(m&&m.artwork&&m.artwork.length){a=m.artwork[m.artwork.length-1].src}return JSON.stringify({t:m?m.title:'',a:m?m.artist:'',al:m?m.album:'',art:a,p:v.currentTime||0,d:isFinite(v.duration)?v.duration:0,pa:v.paused,ad:!!document.querySelector('.ad-showing'),live:v.duration===Infinity,n:Date.now(),r:v.playbackRate||1})})()
     """
 
     func isRunning() -> Bool { !runningBrowsers().isEmpty }
@@ -179,6 +187,8 @@ final class BrowserProvider: MediaProvider {
     private struct Probe: Decodable {
         var t: String?; var a: String?; var al: String?; var art: String?
         var p: Double?; var d: Double?; var pa: Bool?; var ad: Bool?; var live: Bool?
+        var n: Double?      // the page's own Date.now() when it read the position (ms)
+        var r: Double?      // playback rate
     }
 
     private func listScript(_ b: Browser) -> String {
@@ -356,6 +366,13 @@ final class BrowserProvider: MediaProvider {
         // Without scripting: sound decides play / pause and Dynawall counts the position itself.
         let playing = hasJS ? !(probe?.pa ?? true) : (isMakingSound(b) ?? false)
         let position = hasJS ? max(0, probe?.p ?? 0) : estimatedPosition(id: trackID, playing: playing)
+        // the page's own clock tells exactly when the position was read; ignore it if it is far from ours (odd clocks)
+        var sampled = Date()
+        if let n = probe?.n, n > 0 {
+            let d = Date(timeIntervalSince1970: n / 1000)
+            if abs(d.timeIntervalSinceNow) < 10 { sampled = d }
+        }
+        let rate = min(4, max(0.1, probe?.r ?? 1))
         let info = MediaInfo(source: isMusic ? "YouTube Music" : "YouTube", app: b.name,
                              kind: isMusic ? "audio" : "video",
                              title: title, artist: artist, album: (probe?.al ?? ""),
@@ -363,14 +380,14 @@ final class BrowserProvider: MediaProvider {
                              playing: playing,
                              trackID: trackID,
                              url: url, canControl: hasJS, canSeek: hasJS && !live && dur > 0 && !(probe?.ad ?? false),
-                             isAd: probe?.ad ?? false, estimated: !hasJS)
+                             isAd: probe?.ad ?? false, estimated: !hasJS, rate: hasJS ? rate : 1, live: hasJS && live)
         var hints: [String] = []
         if let a = probe?.art, !a.isEmpty { hints.append(a) }
         if let v = vid, !isMusic || hints.isEmpty {
             hints.append("https://i.ytimg.com/vi/\(v)/maxresdefault.jpg")
             hints.append("https://i.ytimg.com/vi/\(v)/mqdefault.jpg")
         }
-        return MediaCandidate(info: info, provider: id, artHints: hints, handle: b.bundle + "|||" + handle)
+        return MediaCandidate(info: info, provider: id, artHints: hints, handle: b.bundle + "|||" + handle, sampledAt: sampled)
     }
 
     static func videoID(_ url: String) -> String? {

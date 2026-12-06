@@ -22,6 +22,12 @@ struct MediaInfo: Codable, Equatable {
     /// true when the browser does not allow scripting: play state comes from the sound the browser makes and the
     /// position is counted by Dynawall (it can drift after a seek). Lyrics still follow it; Timing can correct it.
     var estimated: Bool = false
+    /// Playback speed (YouTube can run at 0.25x...2x). Position is in media time, so mods extrapolate with it.
+    var rate: Double = 1
+    /// True for a live stream (no duration, no end).
+    var live: Bool = false
+    /// Epoch milliseconds at which `position` was true (when the player was actually asked, not when the answer arrived).
+    var at: Double = 0
 }
 
 /// Cover art or video thumbnail, already downloaded and downscaled by the app, so mods need no network access.
@@ -56,6 +62,8 @@ struct MediaCandidate {
     var provider: String        // provider id
     var artHints: [String]      // image URLs to try, best first (empty for Apple Music, which is read from the app)
     var handle: String          // provider-private data used to find the player again for commands
+    /// When `info.position` was true. Providers set it to the middle of the query, or to the browser's own clock.
+    var sampledAt: Date = Date()
 }
 
 struct FetchResult {
@@ -162,8 +170,9 @@ final class NowPlayingMonitor: ObservableObject {
             self.publish(self.pick(from: all), all)
             // each poll runs osascript / browser scripting: ask less often while idle, paused or hidden
             let estimating = self.media?.estimated == true
+            let fast = self.media?.playing == true && LyricsMonitor.shared.wantsFastClock
             let gap: TimeInterval = SystemMonitor.shared.paused ? 8
-                : (estimating ? 2 : (self.media?.playing == true ? 2 : 5))
+                : (fast ? 1 : (estimating ? 2 : (self.media?.playing == true ? 2 : 5)))
             self.nextPollAt = Date().addingTimeInterval(gap)
         }
     }
@@ -178,20 +187,29 @@ final class NowPlayingMonitor: ObservableObject {
         return all.first
     }
 
+    /// How far a fresh sample may differ from what the running clock predicts before the clock is corrected (seconds).
+    /// Small on purpose: this is what keeps lyrics within a fraction of a second of the music.
+    static let driftTolerance = 0.25
+
     private func publish(_ c: MediaCandidate?, _ all: [MediaCandidate]) {
         current = c
         lastKey = c.map { $0.provider + "|" + $0.info.trackID } ?? ""
         var info = c?.info
-        // A position that is where the last one predicts (within 1.5 s) is not news.
-        if let n = info, let old = media, old.trackID == n.trackID, old.playing == n.playing {
-            let expected = old.position + (old.playing ? Date().timeIntervalSince(positionStamp) : 0)
-            if abs(n.position - expected) < 1.5 {
+        let sampled = c?.sampledAt ?? Date()
+        info?.at = (sampled.timeIntervalSince1970 * 1000).rounded()
+        var stamp = sampled
+        if let n = info, let old = media, old.trackID == n.trackID, old.playing == n.playing, old.rate == n.rate {
+            // where the running clock says the song was at the moment the player was asked
+            let expected = old.position + (old.playing ? max(0, sampled.timeIntervalSince(positionStamp)) * old.rate : 0)
+            if abs(n.position - expected) < Self.driftTolerance {
+                // close enough: keep the clock (no republish), but pick up other changes (duration, art, flags)
                 var same = n
                 same.position = old.position
-                if same == old { info = old }
+                same.at = old.at
+                if same == old { info = old; stamp = positionStamp }
             }
         }
-        if media != info { media = info; positionStamp = Date() }
+        if media != info { media = info; positionStamp = stamp }
         ensureArtwork(for: c)
     }
 
@@ -242,6 +260,7 @@ final class NowPlayingMonitor: ObservableObject {
             case .seek(let s): m.position = s
             default: break
             }
+            m.at = (Date().timeIntervalSince1970 * 1000).rounded()
             if m != media { media = m; positionStamp = Date() }
         }
         ctlQueue.async { [weak self] in

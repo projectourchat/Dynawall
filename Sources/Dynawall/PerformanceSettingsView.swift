@@ -34,16 +34,12 @@ struct PerformanceSettingsView: View {
 
                 GroupBox(label: Text("Smoothness while using the app").font(.headline)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Picker("Glass blur", selection: $store.perf.glassLive) {
-                            Text("Snapshot (light, recommended)").tag(false)
-                            Text("Live blur (heavy: re-blurs every video frame)").tag(true)
-                        }
                         Picker("Mod animation speed", selection: $store.perf.modFPS) {
                             Text("15 fps (lowest load)").tag(15.0)
                             Text("30 fps (recommended)").tag(30.0)
                             Text("60 fps").tag(60.0)
                         }
-                        Text("Mods draw at most this many frames per second. Glass text and panels use a blurred snapshot of the wallpaper that refreshes every few seconds, instead of a live blur.")
+                        Text("Native widgets and panels use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Mods are still rate-limited to the frame rate below.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
@@ -66,11 +62,13 @@ struct PerformanceSettingsView: View {
                             Text("Every 15 seconds").tag(15.0)
                             Text("Every 60 seconds").tag(60.0)
                         }
-                        Picker("Glass backdrop refresh", selection: $store.perf.glassFeedSeconds) {
-                            Text("Every 1.5 s (smoothest)").tag(1.5)
+                        Picker("Mod glass backdrop refresh", selection: $store.perf.glassFeedSeconds) {
+                            Text("Every 2 s").tag(2.0)
                             Text("Every 3 s").tag(3.0)
                             Text("Every 6 s").tag(6.0)
                         }
+                        Text("Only used by web mods (WKWebView cannot sample the desktop). Native glass is handled entirely by WindowServer.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
             }.padding(20)

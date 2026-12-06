@@ -22,13 +22,14 @@ enum BuiltinMods {
         "vw.particle-field": ["manifest.json": particleManifest, "index.html": particleHTML],
         "vw.audio-visualizer": ["manifest.json": audioManifest, "index.html": audioHTML],
         "vw.player-card": ["manifest.json": playerManifest, "index.html": playerHTML],
-        "vw.lyrics-view": ["manifest.json": lyricsManifest, "index.html": lyricsHTML]
+        "vw.lyrics-view": ["manifest.json": lyricsManifest, "index.html": lyricsHTML],
+        "dy.ports-inspector": ["manifest.json": inspectorManifest, "index.html": inspectorHTML]
     ]
 
     static let playerManifest = #"""
     {
       "id": "vw.player-card", "name": "Player Card", "author": "Neoblizz7x",
-      "version": "1.2", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist, live synced lyrics (previous / current / next line) and a timeline. Reference mod for vw.media and vw.lyric.",
+      "version": "1.3", "description": "Now-playing card for Apple Music, Spotify and YouTube: cover art, title, artist, live synced lyrics (previous / current / next line) and a timeline. Reference mod for vw.media and vw.lyric.",
       "width": 460, "height": 260,
       "permissions": [],
       "options": [
@@ -84,7 +85,7 @@ enum BuiltinMods {
     </div>
     <script>
     const $ = id => document.getElementById(id);
-    let lastArt = null, s1 = '', s2 = '', lastTrack = '', trackAt = Date.now();
+    let lastArt = null, s1 = '', s2 = '', lastTrack = '', trackAt = Date.now(), lyKey = '', lastCur = '';
     const fmt = s => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
     function setText(id, v) { const e = $(id); if (e.textContent !== v) e.textContent = v; }
 
@@ -149,14 +150,15 @@ enum BuiltinMods {
       const m = vw.media;
       if (!m || vw.options.showTime === false) return;
       const has = m.duration > 0;
-      let frac = 1;
-      if (has) frac = Math.min(1, m.progress);
-      else if (m.estimated) {      // no length known: stretch the bar over the lyrics, if there are any
+      let frac = 0;
+      if (has) frac = Math.max(0, Math.min(1, m.progress));
+      else if (m.live) frac = 1;
+      else {      // no length known: stretch the bar over the lyrics, if there are any
         const L = vw.lyrics, last = L && L.trackID === m.trackID && L.synced && L.lines.length ? L.lines[L.lines.length - 1].t + 12 : 0;
         frac = last > 0 ? Math.min(1, m.position / last) : 0;
       }
       $('fill').style.transform = 'scaleX(' + frac + ')';
-      const a = fmt(m.position), b = has ? fmt(m.duration) : (m.estimated ? '' : 'LIVE');
+      const a = fmt(m.position), b = has ? fmt(m.duration) : (m.live ? 'LIVE' : '');
       if (a !== s1) { s1 = a; $('t1').textContent = a; }
       if (b !== s2) { s2 = b; $('t2').textContent = b; }
     }
@@ -209,13 +211,73 @@ enum BuiltinMods {
       const l = vw.lyric, m = vw.media;
       let prev = '', cur = '', next = '';
       if (!m) cur = '';
-      else if (!vw.lyrics) cur = '';
+      else if (!vw.lyrics) cur = vw.lyricsState === 'searching' ? 'Looking for lyrics\u2026' : vw.lyricsState === 'none' ? 'No lyrics found' : '';
       else if (vw.lyrics.instrumental) cur = '\u266A  Instrumental  \u266A';
       else if (l && l.synced) { prev = l.prev; cur = l.text || '\u266A'; next = l.next; }
+      else if (vw.lyrics.trackID === m.trackID) cur = 'Lyrics found, but without timing';
       const k = prev + '|' + cur + '|' + next;
       if (k !== key) { key = k; $('prev').textContent = prev; $('cur').textContent = cur; $('next').textContent = next; }
     }
     vw.onOptionChanged(style); vw.onMedia(style); style(); frame();
+    </script>
+    """#
+
+    static let inspectorManifest = #"""
+    {
+      "id": "dy.ports-inspector", "name": "Ports Inspector", "author": "Neoblizz7x",
+      "version": "1.0", "description": "Developer tool: shows the live clock, lyrics state and every hook event (track, play, pause, seek, lyrics, line). Reference mod for dy.hooks and dy.ports.",
+      "width": 520, "height": 300,
+      "permissions": [],
+      "options": [
+        {"id": "accent", "label": "Accent color", "type": "color", "default": "#7CFFCB"}
+      ]
+    }
+    """#
+
+    static let inspectorHTML = #"""
+    <!doctype html><meta charset="utf-8">
+    <style>
+    html,body{margin:0;height:100%;overflow:hidden;background:transparent;color:#fff;font:12px/1.35 ui-monospace,Menlo,monospace}
+    #box{position:absolute;inset:6px;padding:10px 12px;border-radius:14px;background:rgba(10,12,16,.55);display:flex;flex-direction:column;gap:6px;overflow:hidden}
+    #head{color:var(--a,#7CFFCB);white-space:pre;overflow:hidden}
+    #log{flex:1;min-height:0;overflow:hidden;opacity:.85;white-space:pre;display:flex;flex-direction:column;justify-content:flex-end}
+    #log div{overflow:hidden;text-overflow:ellipsis}
+    </style>
+    <div id="box"><div id="head"></div><div id="log"></div></div>
+    <script>
+    const $ = id => document.getElementById(id);
+    const MAX = 14;
+    function log(name, data) {
+      const d = document.createElement('div');
+      const t = new Date().toTimeString().slice(0, 8);
+      d.textContent = t + '  ' + name + (data === undefined ? '' : '  ' + data);
+      $('log').appendChild(d);
+      while ($('log').children.length > MAX) $('log').removeChild($('log').firstChild);
+    }
+    const dy = window.dy, h = dy.hooks;
+    h.on('track', m => log('track', m ? m.title + ' - ' + m.artist : 'none'));
+    h.on('play', () => log('play'));
+    h.on('pause', () => log('pause'));
+    h.on('seek', d => log('seek', d.from.toFixed(1) + 's -> ' + d.to.toFixed(1) + 's'));
+    h.on('lyrics', l => log('lyrics', l ? (l.synced ? l.lines.length + ' synced lines' : l.instrumental ? 'instrumental' : 'plain') + ' (' + l.source + ')' : 'none'));
+    h.on('lyricsState', s => log('lyricsState', s));
+    h.on('line', l => log('line', l && l.synced ? '#' + l.index + ' ' + l.text : '-'));
+    h.on('artwork', a => log('artwork', a ? 'ready' : 'none'));
+    dy.onOptionChanged(o => document.documentElement.style.setProperty('--a', o.accent || '#7CFFCB'));
+    document.documentElement.style.setProperty('--a', dy.options.accent || '#7CFFCB');
+    log('ports v' + dy.ports.version, 'api ' + dy.apiVersion);
+    function frame() {
+      requestAnimationFrame(frame);
+      if (dy.paused) return;
+      const m = dy.media, l = dy.lyric;
+      const f = s => (s || 0).toFixed(2);
+      $('head').textContent =
+        'position  ' + (m ? f(m.position) + ' / ' + f(m.duration) + (m.durationSource === 'lyrics' ? ' (from lyrics)' : '') + (m.rate !== 1 ? '  x' + m.rate : '') : '-') + '\n' +
+        'playing   ' + (m ? m.playing + (m.estimated ? ' (estimated)' : '') : '-') + '\n' +
+        'lyrics    ' + dy.lyricsState + (dy.lyrics ? '  offset ' + dy.ports.lyrics.getOffset() + 's' : '') + '\n' +
+        'line      ' + (l && l.synced ? '#' + l.index + '  ' + Math.round(l.progress * 100) + '%' : '-');
+    }
+    frame();
     </script>
     """#
 

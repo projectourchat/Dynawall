@@ -17,10 +17,11 @@ struct PerfSettings: Codable, Equatable {
     var pauseInLowPower = true
     /// How often the menu bar tint follows the wallpaper. 0 = off.
     var tintSyncSeconds: Double = 5
-    /// How often the glass backdrop (snapshot of the wallpaper) is refreshed.
+    /// How often web-mod glass backdrops (snapshot of the wallpaper) are refreshed.
+    /// Native widgets ignore this – they use system NSVisualEffectView / WindowServer.
     var glassFeedSeconds: Double = 3
-    /// true = real-time blur behind glass (looks perfect, costs GPU every video frame). false = snapshot (light).
-    var glassLive = false
+    /// Kept for settings compatibility. Native glass is always system-live.
+    var glassLive = true
     /// Frame-rate cap for mods' requestAnimationFrame (15 / 30 / 60).
     var modFPS: Double = 30
 
@@ -37,7 +38,7 @@ struct PerfSettings: Codable, Equatable {
         pauseInLowPower = try c.decodeIfPresent(Bool.self, forKey: .pauseInLowPower) ?? true
         tintSyncSeconds = try c.decodeIfPresent(Double.self, forKey: .tintSyncSeconds) ?? 5
         glassFeedSeconds = try c.decodeIfPresent(Double.self, forKey: .glassFeedSeconds) ?? 3
-        glassLive = try c.decodeIfPresent(Bool.self, forKey: .glassLive) ?? false
+        glassLive = try c.decodeIfPresent(Bool.self, forKey: .glassLive) ?? true
         modFPS = try c.decodeIfPresent(Double.self, forKey: .modFPS) ?? 30
     }
 }
