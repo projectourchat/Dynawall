@@ -95,6 +95,7 @@ struct ModManifest: Codable {
     var options: [ModOption]?
     var fonts: [String]?          // font families the mod wants (the app offers to import missing ones)
     var glass: GlassConfig?       // optional default glass look, an object or just a style name
+    var glow: ModGlow?            // optional default Deep Glow look for the whole mod: true, a preset name or an object (api 4)
     var rotation: ModRotation?    // optional default rotation / room for rotation
     // Scene mods (.dymod without Swift): "kind": "scene" draws scene.json and/or runs main.js. See docs/MOD_SDK.md.
     var kind: String?             // "scene" for scene mods; nil for the built-in native mods
@@ -141,6 +142,7 @@ struct ModInstance: Codable, Identifiable, Equatable {
     var options: [String: Scalar] = [:]
     var fill: Bool? = nil
     var glass: GlassConfig? = nil
+    var glow: ModGlow? = nil        // nil = use the manifest's default (Deep Glow)
     var rot: ModRotation? = nil     // nil = use the manifest's default
 }
 

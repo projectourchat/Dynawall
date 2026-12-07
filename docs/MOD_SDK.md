@@ -1,4 +1,4 @@
-# Dynawall Mod SDK (.dymod, API v3)
+# Dynawall Mod SDK (.dymod, API v4)
 
 A **.dymod** is a zip file. Anyone can make one with a text editor, no Swift and no Xcode:
 drop it on **Settings > Mods** (or double-click it in Finder) and it works.
@@ -29,7 +29,7 @@ No terminal? **Settings > Developer** can create (from a template), link and rel
 ```json
 {
   "id": "yourname.hello", "name": "Hello", "author": "you", "version": "1.0",
-  "kind": "scene", "api": 3,
+  "kind": "scene", "api": 4,
   "width": 380, "height": 130,
   "tick": 4,
   "permissions": ["audio"],
@@ -44,13 +44,14 @@ No terminal? **Settings > Developer** can create (from a template), link and rel
 | key | meaning |
 |---|---|
 | `kind` | must be `"scene"` |
-| `api` | minimum runtime level needed (current **3**); older Dynawall refuses newer mods politely |
+| `api` | minimum runtime level needed (current **4**; `glow` needs 4); older Dynawall refuses newer mods politely |
 | `width`/`height`, `fill` | default size; `fill: true` = whole screen |
 | `tick` | updates per second: `1` default (clocks), `4` timelines, `30` animation, `0` = only when data changes. Capped by Settings > Performance. Ticks stop automatically while the wallpaper is hidden |
 | `scene` / `script` | file names, default `scene.json` / `main.js` |
 | `options` | settings UI is generated for you. Types: `color number bool text choice font`; also `showIf`, `section` |
 | `permissions` | see below |
 | `glass` | default glass look (`frosted`, `bright`, `liquid`, or an object) |
+| `glow` | default **Deep Glow** look for the whole mod: `true`, a preset name or an object (see **Glow** below) |
 
 ### Permissions
 | permission | allows | asks user on import |
@@ -90,7 +91,7 @@ Inside expressions `media`, `lyric`, `options`, `audio`, `time`, `size`, `vars`�
 | `canvas` | `ops` list (below), `unit` (`px`/`norm`) — free drawing |
 | `spacer` | pushes siblings apart |
 
-**Style keys (any node):** `w h fillW fillH pad padX padY bg radius glass opacity rotate scale x y blur shadow shadowBlur`.
+**Style keys (any node):** `w h fillW fillH pad padX padY bg radius glass glow opacity rotate scale x y blur shadow shadowBlur`.
 `glass` draws a system glass panel behind the node (see **Glass** below).
 
 **Canvas ops:** `rect{x,y,w,h,r,fill,stroke,lw,a}`, `circle{x,y,r,…}`, `line{x1,y1,x2,y2,stroke,lw}`, `poly{points:[[x,y]…],closed,fill,stroke,lw}`, `text{x,y,text,size,color,weight,align}` (max 4000 ops).
@@ -136,11 +137,37 @@ draw their own glass; `blur` only softens a node (max 24) and is not a glass eff
 * Set `"glass": "liquid"` in manifest.json so a freshly added mod starts with glass on.
 * Budget: at most 12 glass nodes per mod (each is a real system view); extra ones draw plain. Prefer one panel over many.
 
+## Glow (Deep Glow, api 4)
+Any node can glow, with one property, like `glass`. Dynawall renders a physically inspired HDR bloom on the GPU (Metal):
+linear-light threshold with a soft knee, a Karis-averaged 13-tap downsample pyramid, additive 9-tap tent upsampling (which
+gives the inverse-square falloff of real light), then optional chromatic aberration, lens dirt, ACES / Reinhard-Jodie tone
+mapping and dithering. The halo is drawn above the node and never touches the crisp text or shapes.
+
+```json
+{ "type": "text", "text": "12:00", "size": 80, "glow": "neon" }
+{ "type": "shape", "shape": "capsule", "fill": "#44CCFF", "w": 200, "h": 12,
+  "glow": { "preset": "cinematic", "radius": 40, "tint": "#66DDFF", "anamorphic": 0.8 } }
+{ "type": "text", "text": "=media?.title", "glow": "=options.glow ? 'soft' : false" }
+```
+* `true` follows the look the **user** (Settings > Mods > Glow) or the manifest `glow` default chose for the mod; if they
+  switched it off, nothing glows. A preset name (`soft neon cinematic streak dreamy`) or an object is **your** look.
+* Put `"glow": "soft"` in manifest.json to make the whole mod glow by default; the user can tune or switch it off per mod.
+* Object keys (all optional, `preset` is the starting point): `threshold` 0…1.5 (linear luminance, default 0.35) ·
+  `knee` 0…1 · `intensity` 0…8 (0 = off) · `radius` 2…200 **points** (so 1x and 2x screens match) · `falloff` 0…1
+  (0.5 = inverse-square, lower = hazier, higher = tighter) · `anamorphic` -1…1 (horizontal / vertical streak) ·
+  `chroma` 0…1 · `dirt` 0…1 · `tint` colour · `tone` `aces`/`reinhard` · `blend` `add`/`screen`.
+* Only things brighter than `threshold` glow, so a dim colour needs a lower `threshold` (or a higher `intensity`).
+* Budget: at most 4 glowing nodes per mod (each is a Metal layer); extra ones draw plain. Prefer one `glow` on a container.
+* Cost: nothing runs while the node is unchanged. When it changes, the glow is redone, at most as often as
+  Settings > Performance > *Mod animation speed*. Users can also pick the glow quality or switch every glow off there.
+* Glass inside a glowing node is not part of the glow (system glass cannot be captured); its text glows in `color`.
+
 ## Efficiency rules (why mods stay cheap)
 * JavaScript runs on its own thread per mod: a slow or stuck mod can never freeze the wallpaper.
 * Data is pushed only when it changes; `tick` decides how often the script runs. Pick the lowest that looks right.
 * The scene is only redrawn when the tree actually changed. Prefer `bars`/`progress`/`canvas` over hundreds of nodes.
 * Keep `values`/`ops` small; ease values in JS between frames instead of raising `tick`.
+* A glowing node that changes every tick is re-rasterised every tick. Put `glow` on the part that is bright, not on a big container that animates.
 
 ## Sharing
 `dymod pack` writes `<id>.dymod`. Importing validates the manifest, strips symlinks, caps size (5000 files / 200 MB) and asks about permissions.

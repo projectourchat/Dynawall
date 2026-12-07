@@ -2,7 +2,7 @@
   "type": "vstack",
   "spacing": 2,
   "children": [
-    { "type": "text", "text": "=fmt(time, options.format)", "size": "=options.size", "weight": "thin", "design": "rounded", "digits": true, "color": "=options.color", "glassText": true },
+    { "type": "text", "text": "=fmt(time, options.format)", "size": "=options.size", "weight": "thin", "design": "rounded", "digits": true, "color": "=options.color", "glassText": true, "glow": true },
     { "type": "text", "text": "=fmt(time, 'EEEE, d MMMM')", "size": 16, "color": "=options.color", "opacity": 0.7 }
   ]
 }

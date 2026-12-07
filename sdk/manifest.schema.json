@@ -10,7 +10,7 @@
     "version": { "type": "string" },
     "description": { "type": "string" },
     "kind": { "const": "scene", "description": "Scene mods are drawn natively from scene.json and/or main.js" },
-    "api": { "type": "integer", "minimum": 1, "description": "Runtime API level the mod needs (current: 3)" },
+    "api": { "type": "integer", "minimum": 1, "description": "Runtime API level the mod needs (current: 4; 4 is needed for \"glow\")" },
     "scene": { "type": "string", "default": "scene.json" },
     "script": { "type": "string", "default": "main.js" },
     "width": { "type": "number" },
@@ -23,6 +23,27 @@
       "description": "audio / systemMetrics: read live data. network: dy.http. media.control: dy.player. lyrics.write: change lyrics for every mod. bus: talk to other mods. Anything but audio/systemMetrics asks the user on import."
     },
     "glass": { "description": "Default glass look: a style name or an object", "oneOf": [{ "enum": ["frosted", "bright", "liquid"] }, { "type": "object" }] },
+    "glow": {
+      "description": "Default Deep Glow look for the whole mod (needs api 4): true, a preset name, or an object. The user can change it in Settings > Mods. Individual nodes can also set their own \"glow\".",
+      "oneOf": [
+        { "type": "boolean" },
+        { "enum": ["soft", "neon", "cinematic", "streak", "dreamy"] },
+        { "type": "object", "properties": {
+          "preset": { "enum": ["soft", "neon", "cinematic", "streak", "dreamy"] },
+          "threshold": { "type": "number", "minimum": 0, "maximum": 1.5 },
+          "knee": { "type": "number", "minimum": 0, "maximum": 1 },
+          "intensity": { "type": "number", "minimum": 0, "maximum": 8 },
+          "radius": { "type": "number", "minimum": 2, "maximum": 200 },
+          "falloff": { "type": "number", "minimum": 0, "maximum": 1 },
+          "anamorphic": { "type": "number", "minimum": -1, "maximum": 1 },
+          "chroma": { "type": "number", "minimum": 0, "maximum": 1 },
+          "dirt": { "type": "number", "minimum": 0, "maximum": 1 },
+          "tint": { "type": "string" },
+          "tone": { "enum": ["aces", "reinhard"] },
+          "blend": { "enum": ["add", "screen"] }
+        } }
+      ]
+    },
     "fonts": { "type": "array", "items": { "type": "string" } },
     "homepage": { "type": "string" },
     "license": { "type": "string" },

@@ -1,4 +1,4 @@
-// Dynawall mod runtime (API v3). Runs inside JavaScriptCore, one context per mod instance.
+// Dynawall mod runtime (API v4). Runs inside JavaScriptCore, one context per mod instance.
 // The host (ScriptedModHost.swift) feeds it state and draws the scene tree it returns.
 // This file is embedded into the app by scripts/embed_sdk.py — edit it here, then re-run that script.
 (function (G) {
@@ -32,7 +32,7 @@
   };
 
   var dy = {
-    apiVersion: 3, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
+    apiVersion: 4, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
     media: null, lyrics: null, lyricsState: "off", lyricPlaceholder: "", lyric: null,
     audio: null, system: {}, time: new Date(), paused: false, vars: {}
   };

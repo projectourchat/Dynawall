@@ -6,7 +6,7 @@ import AppKit
 
 extension ModLibrary {
     /// Level of the scripting API this build offers (dy.apiVersion). A mod can require a minimum with "api" in manifest.json.
-    static let apiLevel = 3
+    static let apiLevel = 4
 
     private static var devTimer: Timer?
 

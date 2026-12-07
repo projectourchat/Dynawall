@@ -3,7 +3,7 @@
 // and this file draws that tree with native SwiftUI + Canvas. No Swift compiling, no web view.
 //
 // Node types: stack (dir h|v|z) · text · image · shape · bars · progress · canvas · spacer
-// Every node also accepts the common style keys (w, h, pad, bg, radius, glass, opacity, rotate, scale, x, y, blur, shadow…).
+// Every node also accepts the common style keys (w, h, pad, bg, radius, glass, glow, opacity, rotate, scale, x, y, blur, shadow…).
 // The full reference is docs/MOD_SDK.md.
 
 import SwiftUI
@@ -81,7 +81,11 @@ extension Color {
 
 /// One node of the tree a mod returns. Built leniently from JSON: a wrong type on one key never breaks the whole scene.
 /// Each glass node is a real system backdrop view, so a mod gets a limited number of them (the rest draw plain).
-final class SceneGlassBudget { var left = 12 }
+final class SceneGlassBudget {
+    var left = 12
+    /// Each glowing node is a Metal layer plus a GPU pipeline run, so a mod gets only a few (the rest draw plain).
+    var glowLeft = 4
+}
 
 struct SceneNode {
     let type: String
@@ -102,12 +106,46 @@ struct SceneNode {
             if let b = props[key] as? Bool, !b { continue }
             if budget.left > 0 { budget.left -= 1 } else { props[key] = nil }
         }
+        if let v = props["glow"] {
+            if let b = v as? Bool, !b { /* explicit off: costs nothing */ }
+            else if budget.glowLeft > 0 { budget.glowLeft -= 1 }
+            else { props["glow"] = nil }
+        }
         p = props
         if depth < 24, let kids = o["children"] as? [[String: Any]] {
             children = kids.prefix(500).map { SceneNode($0, depth: depth + 1, budget: budget) }
         } else {
             children = []
         }
+    }
+
+    init(type: String, p: [String: Any], children: [SceneNode]) {
+        self.type = type
+        self.p = p
+        self.children = children
+    }
+
+    /// The mod-wide glow (manifest default / the user's setting in Settings > Mods) is applied by giving the root node
+    /// `glow: true` (= follow that look). A root that sets its own `glow` (even `false`) is left alone.
+    func applyingInstanceGlow(_ g: ModGlow?) -> SceneNode {
+        guard let g = g, g.isOn, p["glow"] == nil else { return self }
+        var np = p
+        np["glow"] = true
+        return SceneNode(type: type, p: np, children: children)
+    }
+
+    /// Changes whenever anything that is drawn for this node (or below it) changes. Only used by glowing nodes,
+    /// to know when the glow has to be recomputed.
+    var glowSignature: String {
+        func tree(_ n: SceneNode) -> [String: Any] {
+            var o = n.p
+            if !n.children.isEmpty { o["children"] = n.children.map { tree($0) } }
+            return o
+        }
+        guard let d = try? JSONSerialization.data(withJSONObject: tree(self), options: [.sortedKeys]) else {
+            return UUID().uuidString   // not serialisable: recompute every time (still throttled)
+        }
+        return String(d.hashValue)
     }
 
     func num(_ k: String) -> CGFloat? {
@@ -131,6 +169,12 @@ struct SceneEnv {
     var glass: GlassConfig?
     var dir: URL
     var stamp: Double
+    /// The glow look of this mod instance (user setting, else manifest default). `"glow": true` on a node follows it.
+    var glow: ModGlow? = nil
+    /// true while a node is rasterised as the source of a glow: no glass (AppKit views cannot be captured) and no glow.
+    var capturing = false
+
+    var forCapture: SceneEnv { var e = self; e.capturing = true; return e }
 }
 
 // MARK: - Images
@@ -162,6 +206,7 @@ enum SceneImageCache {
 /// `true` follows the glass look the user chose for this mod in Settings (off = no glass);
 /// a style name ("frosted", "bright", "liquid") is the mod author's own look.
 func sceneGlass(_ value: Any?, env: SceneEnv, corner: Double = 0) -> GlassConfig? {
+    if env.capturing { return nil }
     var g: GlassConfig
     if let name = value as? String, let style = GlassStyle(rawValue: name), style != .off {
         g = GlassConfig.preset(style)
@@ -174,6 +219,29 @@ func sceneGlass(_ value: Any?, env: SceneEnv, corner: Double = 0) -> GlassConfig
     return g
 }
 
+// MARK: - Glow (Deep Glow, see DeepGlow.swift)
+
+/// What `glow` means on a node. `true` follows the look the user / manifest chose for the mod (off there = off here);
+/// a preset name or an object is the author's own look. Nothing when glow is off in Settings > Performance.
+func sceneGlowConfig(_ node: SceneNode, env: SceneEnv) -> ModGlow? {
+    guard !env.capturing, let v = node.p["glow"],
+          SettingsStore.shared.perf.glowQuality != "off",
+          DeepGlowEngine.shared != nil else { return nil }
+    let g: ModGlow?
+    if let name = v as? String {
+        g = ModGlow.preset(name) ?? ModGlow.soft
+    } else if let d = v as? [String: Any] {
+        g = ModGlow(dict: d)
+    } else if let b = v as? Bool {
+        if !b { return nil }
+        if let e = env.glow { g = e.isOn ? e : nil } else { g = ModGlow.soft }
+    } else {
+        g = nil
+    }
+    guard let out = g, out.isOn else { return nil }
+    return out
+}
+
 // MARK: - Renderer
 
 struct SceneNodeView: View {
@@ -181,8 +249,16 @@ struct SceneNodeView: View {
     let env: SceneEnv
 
     var body: some View {
-        content.modifier(SceneStyle(node: node, env: env))
+        SceneNodeContent(node: node, env: env).modifier(SceneStyle(node: node, env: env))
     }
+}
+
+/// The node itself, without the common style keys.
+struct SceneNodeContent: View {
+    let node: SceneNode
+    let env: SceneEnv
+
+    var body: some View { content }
 
     @ViewBuilder private var content: some View {
         switch node.type {
@@ -519,12 +595,9 @@ struct SceneStyle: ViewModifier {
     let node: SceneNode
     let env: SceneEnv
 
-    private var glassConfig: GlassConfig? {
-        sceneGlass(node.p["glass"], env: env, corner: Double(node.num("radius") ?? 0))
-    }
-
-    func body(content: Content) -> some View {
-        let r = node.num("radius") ?? 0
+    /// Padding, size and background: what decides how big a node is and how its crisp picture looks. A glow captures
+    /// exactly this (without opacity / rotation / offset / blur / shadow, which then apply to node and glow together).
+    static func layout<C: View>(_ content: C, node: SceneNode, env: SceneEnv) -> some View {
         let pad = node.num("pad") ?? 0
         return content
             .padding(.horizontal, node.num("padX") ?? pad)
@@ -532,7 +605,12 @@ struct SceneStyle: ViewModifier {
             .frame(width: node.num("w"), height: node.num("h"))
             .frame(maxWidth: node.bool("fillW") ? CGFloat.infinity : nil,
                    maxHeight: node.bool("fillH") ? CGFloat.infinity : nil)
-            .background(background(r))
+            .background(SceneStyleBackground(node: node, env: env, radius: node.num("radius") ?? 0))
+    }
+
+    func body(content: Content) -> some View {
+        SceneStyle.layout(content, node: node, env: env)
+            .overlay(glowOverlay)
             .opacity(Double(node.num("opacity") ?? 1))
             .scaleEffect(node.num("scale") ?? 1)
             .rotationEffect(.degrees(Double(node.num("rotate") ?? 0)))
@@ -541,11 +619,29 @@ struct SceneStyle: ViewModifier {
             .modifier(SceneShadow(color: node.str("shadow"), radius: node.num("shadowBlur") ?? 8))
     }
 
-    @ViewBuilder private func background(_ r: CGFloat) -> some View {
-        if let g = glassConfig {
+    @ViewBuilder private var glowOverlay: some View {
+        if let g = sceneGlowConfig(node, env: env) {
+            let cap = env.forCapture
+            let art = NowPlayingMonitor.shared.artwork?.id ?? ""
+            GlowOverlay(
+                glow: g,
+                signature: "\(node.glowSignature)|\(env.stamp)|\(art)",
+                source: { AnyView(SceneStyle.layout(SceneNodeContent(node: node, env: cap), node: node, env: cap)) })
+        }
+    }
+}
+
+/// A node's glass panel (the user's / author's glass look) or its plain `bg` colour.
+struct SceneStyleBackground: View {
+    let node: SceneNode
+    let env: SceneEnv
+    let radius: CGFloat
+
+    var body: some View {
+        if let g = sceneGlass(node.p["glass"], env: env, corner: Double(radius)) {
             GlassBackground(cfg: g)
         } else if let c = node.str("bg") {
-            RoundedRectangle(cornerRadius: r, style: .continuous).fill(Color(dyHex: c))
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color(dyHex: c))
         }
     }
 }
@@ -569,13 +665,15 @@ struct ScriptedModView: View {
     let size: CGSize
     let options: [String: Any]
     let glass: GlassConfig?
+    let glow: ModGlow?
     @StateObject private var host: ScriptedModHost
 
-    init(mod: InstalledMod, instanceID: UUID, size: CGSize, options: [String: Any], glass: GlassConfig?) {
+    init(mod: InstalledMod, instanceID: UUID, size: CGSize, options: [String: Any], glass: GlassConfig?, glow: ModGlow? = nil) {
         self.mod = mod
         self.size = size
         self.options = options
         self.glass = glass
+        self.glow = glow
         _host = StateObject(wrappedValue: ScriptedModHost(mod: mod, instanceID: instanceID))
     }
 
@@ -587,7 +685,8 @@ struct ScriptedModView: View {
     var body: some View {
         ZStack {
             if let root = host.root {
-                SceneNodeView(node: root, env: SceneEnv(glass: glass, dir: mod.dir, stamp: mod.stamp))
+                SceneNodeView(node: root.applyingInstanceGlow(glow),
+                              env: SceneEnv(glass: glass, dir: mod.dir, stamp: mod.stamp, glow: glow))
             } else if let failure = host.failure {
                 Text(failure)
                     .font(.system(size: 11, design: .monospaced))

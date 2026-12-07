@@ -238,9 +238,11 @@ final class MaskStudioController {
     func show(video: URL? = nil) {
         if window == nil {
             model.onFinished = { url in
+                // the new cutout becomes a foreground layer; when all five are used it replaces the top one
                 let s = SettingsStore.shared
-                s.frontKey = "none"
-                s.frontVideoURL = url
+                let layer = ForegroundLayer(path: url.path)
+                if s.fronts.count < SettingsStore.maxFronts { s.fronts.append(layer) }
+                else { s.fronts[s.fronts.count - 1] = layer }
             }
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 740),
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],

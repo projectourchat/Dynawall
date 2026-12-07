@@ -518,7 +518,7 @@ final class MaskModel: ObservableObject {
                     self?.exporting = false
                     self?.progress = 1
                     self?.lastExport = url
-                    self?.status = "Saved \(url.lastPathComponent) and set it as the foreground." + finalNote
+                    self?.status = "Saved \(url.lastPathComponent) and added it as a foreground layer." + finalNote
                     self?.onFinished?(url)
                 }
             } catch {

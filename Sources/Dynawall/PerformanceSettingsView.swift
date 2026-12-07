@@ -24,8 +24,9 @@ struct PerformanceSettingsView: View {
                             Text("HEVC (smaller file, needs hardware HEVC)").tag("hevc")
                             Text("H.264").tag("h264")
                         }
-                        ForEach(["back", "front"], id: \.self) { role in
-                            jobRow(role)
+                        jobRow("back", name: "Background")
+                        ForEach(Array(store.fronts.enumerated()), id: \.element.id) { i, l in
+                            jobRow(WallpaperController.role(for: l.id), name: "Foreground \(i + 1)")
                         }
                     }.padding(6)
                 }
@@ -39,6 +40,14 @@ struct PerformanceSettingsView: View {
                             Text("30 fps (recommended)").tag(30.0)
                             Text("60 fps").tag(60.0)
                         }
+                        Picker("Mod glow (Deep Glow)", selection: $store.perf.glowQuality) {
+                            Text("Off").tag("off")
+                            Text("Efficient (half resolution)").tag("efficient")
+                            Text("Balanced").tag("balanced")
+                            Text("Crisp").tag("crisp")
+                        }
+                        Text("A GPU bloom some mods ask for. It only runs when the mod's picture changes, never while it is still. Off ignores every mod's glow.")
+                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         Text("All native widgets, panels, and mods use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Animation rate below applies to particle / visualizer mods.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
@@ -115,8 +124,7 @@ struct PerformanceSettingsView: View {
         }
     }
 
-    @ViewBuilder private func jobRow(_ role: String) -> some View {
-        let name = role == "back" ? "Background" : "Foreground"
+    @ViewBuilder private func jobRow(_ role: String, name: String) -> some View {
         if let p = optimizer.progress[role] {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {

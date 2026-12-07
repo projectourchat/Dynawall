@@ -28,6 +28,8 @@ struct MediaInfo: Codable, Equatable {
     var live: Bool = false
     /// Epoch milliseconds at which `position` was true (when the player was actually asked, not when the answer arrived).
     var at: Double = 0
+    /// Goes up every time the same song starts over (repeat, replay), so the timeline and lyrics restart from 0.
+    var session: Int = 0
 }
 
 /// Cover art or video thumbnail, already downloaded and downscaled by the app, so mods need no network access.
@@ -116,7 +118,8 @@ final class NowPlayingMonitor: ObservableObject {
     private init() {
         let saved = UserDefaults.standard.array(forKey: "media.sources") as? [String]
         enabled = Set(saved ?? ["music", "spotify", "browser"])
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.poll() }
+        // ticks faster than the poll gap on purpose: a 1 s gap checked by a 1 s timer lands just short of the deadline and waits a whole extra tick
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.poll() }
         RunLoop.main.add(t, forMode: .common)
         poll()
     }
@@ -124,12 +127,15 @@ final class NowPlayingMonitor: ObservableObject {
     // MARK: Polling
 
     private var lastActivity: Bool? = nil
+    private var lastSoundCheck = Date.distantPast
+    private var pendingForce = false
 
     private func poll(force: Bool = false) {
-        guard !inFlight else { return }
+        guard !inFlight else { if force { pendingForce = true }; return }
         // Cheap check (no osascript): when a browser starts or stops making sound, look at once instead of waiting.
-        if enabled.contains("browser"), let b = providers.first(where: { $0.id == "browser" }) as? BrowserProvider,
-           b.isRunning() {
+        if Date().timeIntervalSince(lastSoundCheck) >= 1, enabled.contains("browser"),
+           let b = providers.first(where: { $0.id == "browser" }) as? BrowserProvider, b.isRunning() {
+            lastSoundCheck = Date()
             let now = b.isMakingSound()
             if now != lastActivity { lastActivity = now; nextPollAt = .distantPast }
         }
@@ -171,9 +177,16 @@ final class NowPlayingMonitor: ObservableObject {
             // each poll runs osascript / browser scripting: ask less often while idle, paused or hidden
             let estimating = self.media?.estimated == true
             let fast = self.media?.playing == true && LyricsMonitor.shared.wantsFastClock
+            // an ad is watched closely too, so the song (and its lyrics) come back the moment the ad ends
+            let adWatch = self.media?.isAd == true
             let gap: TimeInterval = SystemMonitor.shared.paused ? 8
-                : (fast ? 1 : (estimating ? 2 : (self.media?.playing == true ? 2 : 5)))
+                : ((fast || adWatch) ? 1 : (estimating ? 2 : (self.media?.playing == true ? 2 : 5)))
             self.nextPollAt = Date().addingTimeInterval(gap)
+            if self.pendingForce {          // a command arrived while the player was being read: read again now
+                self.pendingForce = false
+                self.nextPollAt = .distantPast
+                DispatchQueue.main.async { self.poll(force: true) }
+            }
         }
     }
 
@@ -198,10 +211,14 @@ final class NowPlayingMonitor: ObservableObject {
         let sampled = c?.sampledAt ?? Date()
         info?.at = (sampled.timeIntervalSince1970 * 1000).rounded()
         var stamp = sampled
-        if let n = info, let old = media, old.trackID == n.trackID, old.playing == n.playing, old.rate == n.rate {
+        if let n = info, let old = media, old.trackID == n.trackID, old.session == n.session,
+           old.playing == n.playing, old.rate == n.rate, old.isAd == n.isAd {
             // where the running clock says the song was at the moment the player was asked
-            let expected = old.position + (old.playing ? max(0, sampled.timeIntervalSince(positionStamp)) * old.rate : 0)
-            if abs(n.position - expected) < Self.driftTolerance {
+            var expected = old.position + (old.playing ? max(0, sampled.timeIntervalSince(positionStamp)) * old.rate : 0)
+            if old.duration > 0 { expected = min(old.duration, expected) }
+            // the browser stamps its samples with the page's own clock, so they are exact: hold them to a tighter bar
+            let tolerance = (n.source.hasPrefix("YouTube") && !n.estimated) ? 0.12 : Self.driftTolerance
+            if abs(n.position - expected) < tolerance {
                 // close enough: keep the clock (no republish), but pick up other changes (duration, art, flags)
                 var same = n
                 same.position = old.position
@@ -266,6 +283,7 @@ final class NowPlayingMonitor: ObservableObject {
         ctlQueue.async { [weak self] in
             _ = p.perform(cmd, on: c)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.poll(force: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { self?.poll(force: true) }   // a page needs a moment to switch song
         }
     }
 }

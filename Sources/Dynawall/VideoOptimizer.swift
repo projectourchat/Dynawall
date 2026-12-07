@@ -19,10 +19,12 @@ struct PerfSettings: Codable, Equatable {
     var tintSyncSeconds: Double = 5
     /// Frame-rate cap for particle / visualizer mods (15 / 30 / 60).
     var modFPS: Double = 30
+    /// Deep Glow for mods: "off" | "efficient" | "balanced" | "crisp" (pixels per point of the glow's working size).
+    var glowQuality = "balanced"
 
     init() {}
     enum CodingKeys: String, CodingKey {
-        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, modFPS
+        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, modFPS, glowQuality
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -33,14 +35,13 @@ struct PerfSettings: Codable, Equatable {
         pauseInLowPower = try c.decodeIfPresent(Bool.self, forKey: .pauseInLowPower) ?? true
         tintSyncSeconds = try c.decodeIfPresent(Double.self, forKey: .tintSyncSeconds) ?? 5
         modFPS = try c.decodeIfPresent(Double.self, forKey: .modFPS) ?? 30
+        glowQuality = try c.decodeIfPresent(String.self, forKey: .glowQuality) ?? "balanced"
     }
 }
 
 /// What the player should open for a chosen video.
 struct OptimizedVideo {
     let url: URL
-    /// true = black / green / blue keying was baked into the alpha channel, so play it with key "none".
-    let baked: Bool
     let summary: String
 }
 
@@ -61,7 +62,7 @@ private final class Flag {
 ///  - no bigger than the screen (so the GPU never scales), never upscaled
 ///  - H.264 8-bit 4:2:0 (decoded by Quick Sync on every Intel Mac), or HEVC when hardware HEVC exists
 ///  - frame rate capped at 60, bitrate chosen from resolution x fps, short GOP, BT.709, no audio
-///  - black/green/blue keying (foreground) baked into HEVC-with-alpha, so no live Core Image filter at play time
+///  - foreground cutouts keep their alpha matte (HEVC with alpha): the file is played as it is, the window server blends it
 /// Files that are already efficient are played as they are. Results are cached.
 final class VideoOptimizer: ObservableObject {
     static let shared = VideoOptimizer()
@@ -93,7 +94,7 @@ final class VideoOptimizer: ObservableObject {
 
     // MARK: public
 
-    func resolve(url: URL, role: String, isForeground: Bool, key: String, amount: Double,
+    func resolve(url: URL, role: String, isForeground: Bool,
                  perf: PerfSettings, force: Bool = false, completion: @escaping (OptimizedVideo) -> Void) {
         flags[role]?.set()
         let flag = Flag()
@@ -101,8 +102,8 @@ final class VideoOptimizer: ObservableObject {
         let target = Self.targetPixels()
         queue.async { [weak self] in
             guard let self = self, !flag.isSet else { return }
-            let result = self.process(url: url, role: role, isForeground: isForeground, key: key,
-                                      amount: amount, perf: perf, target: target, flag: flag, force: force)
+            let result = self.process(url: url, role: role, isForeground: isForeground,
+                                      perf: perf, target: target, flag: flag, force: force)
             DispatchQueue.main.async {
                 guard !flag.isSet else { return }
                 self.progress[role] = nil
@@ -215,14 +216,13 @@ final class VideoOptimizer: ObservableObject {
         var codec: AVVideoCodecType = .h264
         var bitrate = 0
         var alphaOut = false
-        var bake = false
     }
 
     private static let hevcTypes: Set<FourCharCode> = [kCMVideoCodecType_HEVC, 0x68657631 /* hev1 */]
 
     private static func hardwareHEVC() -> Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
 
-    private func plan(info: Info, isForeground: Bool, key: String, perf: PerfSettings, target: CGSize) -> Plan {
+    private func plan(info: Info, isForeground: Bool, perf: PerfSettings, target: CGSize) -> Plan {
         var p = Plan()
         let hwHEVC = Self.hardwareHEVC()
 
@@ -236,8 +236,7 @@ final class VideoOptimizer: ObservableObject {
         var ow = src.width * scale, oh = src.height * scale
 
         // 2) codec
-        p.alphaOut = isForeground && (info.alpha || key != "none")
-        p.bake = isForeground && key != "none"
+        p.alphaOut = isForeground && info.alpha
         if p.alphaOut {
             p.codec = .hevcWithAlpha
         } else if perf.codec == "hevc" && hwHEVC {
@@ -270,8 +269,7 @@ final class VideoOptimizer: ObservableObject {
         let tooBig = Double(src.width * src.height) > Double(p.out.width * p.out.height) * 1.1
         let tooFast = info.fps > 60.5
         let tooHeavy = info.bitrate > 0 && info.bitrate > br * 1.6
-        if p.bake { p.reason = "keying is baked in so no live filter is needed" }
-        else if !codecOK { p.reason = "codec isn't hardware-decoded on this Mac" }
+        if !codecOK { p.reason = "codec isn't hardware-decoded on this Mac" }
         else if info.bits > 8 { p.reason = "10-bit video" }
         else if info.hdr { p.reason = "HDR video" }
         else if tooBig { p.reason = "larger than the screen" }
@@ -314,16 +312,16 @@ final class VideoOptimizer: ObservableObject {
 
     // MARK: process
 
-    private func process(url: URL, role: String, isForeground: Bool, key: String, amount: Double,
+    private func process(url: URL, role: String, isForeground: Bool,
                          perf: PerfSettings, target: CGSize, flag: Flag, force: Bool) -> OptimizedVideo {
-        let original = { (msg: String) in OptimizedVideo(url: url, baked: false, summary: msg) }
+        let original = { (msg: String) in OptimizedVideo(url: url, summary: msg) }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else { return original("No video track found.") }
         var info = Info(track: track, asset: asset)
         // A foreground can be a cutout (Mask Studio): look at real pixels, not just the header
         let srcTransparent = isForeground && Self.probeAlpha(asset)
         if srcTransparent { info.alpha = true }
-        let p = plan(info: info, isForeground: isForeground, key: key, perf: perf, target: target)
+        let p = plan(info: info, isForeground: isForeground, perf: perf, target: target)
         let inDesc = "\(Int(info.size.width))×\(Int(info.size.height)) \(Self.codecName(info.codec))"
 
         if !p.transcode {
@@ -339,14 +337,14 @@ final class VideoOptimizer: ObservableObject {
 
         /// Encodes (or finds in the cache) one plan. Returns the file and whether it was already cached.
         func attempt(_ pl: Plan) throws -> (URL, Bool) {
-            let out = outputURL(url: url, plan: pl, key: pl.bake ? key : "none", amount: amount, role: role, salt: salt)
+            let out = outputURL(url: url, plan: pl, salt: salt)
             if !force && FileManager.default.fileExists(atPath: out.path) { return (out, true) }
             DispatchQueue.main.async { if !flag.isSet { self.progress[role] = Progress(fraction: 0, title: title) } }
             let tmp = out.deletingPathExtension().appendingPathExtension("partial.mov")
             try? FileManager.default.removeItem(at: tmp)
             do {
-                try encode(asset: asset, track: track, info: info, plan: pl, key: pl.bake ? key : "none",
-                           amount: amount, to: tmp, role: role, title: title, flag: flag)
+                try encode(asset: asset, track: track, info: info, plan: pl,
+                           to: tmp, role: role, title: title, flag: flag)
                 // never keep a result that lost the transparency: that is what makes a cutout's background go black
                 if srcTransparent && !Self.probeAlpha(AVURLAsset(url: tmp)) { throw OptError("the encoder dropped the transparency") }
                 try? FileManager.default.removeItem(at: out)
@@ -361,7 +359,7 @@ final class VideoOptimizer: ObservableObject {
         let tooBig = Double(info.size.width * info.size.height) > Double(p.out.width * p.out.height) * 1.1
         do {
             let (file, cached) = try attempt(p)
-            return OptimizedVideo(url: file, baked: p.bake, summary: "Optimized: \(inDesc) → \(outDesc(p))\(cached ? " (cached)" : "").")
+            return OptimizedVideo(url: file, summary: "Optimized: \(inDesc) → \(outDesc(p))\(cached ? " (cached)" : "").")
         } catch {
             if flag.isSet { return original("Cancelled.") }
             guard p.alphaOut else {
@@ -375,7 +373,7 @@ final class VideoOptimizer: ObservableObject {
                 p2.bitrate = 0
                 do {
                     let (file, cached) = try attempt(p2)
-                    return OptimizedVideo(url: file, baked: p2.bake,
+                    return OptimizedVideo(url: file,
                                           summary: "Optimized (transparency kept): \(inDesc) → \(outDesc(p2))\(cached ? " (cached)" : ""). This Mac can't encode HEVC with alpha.")
                 } catch {
                     if flag.isSet { return original("Cancelled.") }
@@ -397,11 +395,11 @@ final class VideoOptimizer: ObservableObject {
         c == .h264 ? "H.264" : (c == .hevcWithAlpha ? "HEVC+alpha" : (c == .proRes4444 ? "ProRes 4444" : "HEVC"))
     }
 
-    private func outputURL(url: URL, plan p: Plan, key: String, amount: Double, role: String, salt: String) -> URL {
+    private func outputURL(url: URL, plan p: Plan, salt: String) -> URL {
         let attrs = (try? FileManager.default.attributesOfItem(atPath: url.path)) ?? [:]
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let sig = "v2|\(url.path)|\(mtime)|\(size)|\(Int(p.out.width))x\(Int(p.out.height))|\(p.fps)|\(p.codec.rawValue)|\(p.bitrate)|\(key)|\(key == "none" ? 0 : Int(amount * 100))|\(salt)"
+        let sig = "v3|\(url.path)|\(mtime)|\(size)|\(Int(p.out.width))x\(Int(p.out.height))|\(p.fps)|\(p.codec.rawValue)|\(p.bitrate)|\(salt)"
         var h: UInt64 = 0xcbf29ce484222325
         for b in sig.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
         let stem = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "/", with: "-").prefix(40)
@@ -417,32 +415,17 @@ final class VideoOptimizer: ObservableObject {
         return CMTime(value: 1, timescale: Int32(max(1, fps.rounded())))
     }
 
-    private static func makeComposition(asset: AVAsset, track: AVAssetTrack, info: Info, plan p: Plan,
-                                        key: String, amount: Double) -> AVVideoComposition {
-        let fd = frameDuration(p.fps)
-        let comp: AVMutableVideoComposition
-        if key != "none" {
-            // keyed: scale, then key, in one Core Image pass
-            let cube = VideoKey.cube(key: key, amount: amount)
-            comp = AVMutableVideoComposition(asset: asset, applyingCIFiltersWithHandler: { req in
-                let ext = req.sourceImage.extent
-                let s = req.renderSize.width / max(1, ext.width)
-                let scaled = req.sourceImage.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: -ext.minX * s, ty: -ext.minY * s))
-                let keyed = VideoKey.apply(scaled, key: key, amount: amount, cube: cube)
-                req.finish(with: keyed.cropped(to: CGRect(origin: .zero, size: req.renderSize)), context: nil)
-            })
-        } else {
-            comp = AVMutableVideoComposition()
-            let inst = AVMutableVideoCompositionInstruction()
-            inst.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
-            let li = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-            let sx = p.out.width / max(1, info.size.width), sy = p.out.height / max(1, info.size.height)
-            li.setTransform(track.preferredTransform.concatenating(CGAffineTransform(scaleX: sx, y: sy)), at: .zero)
-            inst.layerInstructions = [li]
-            comp.instructions = [inst]
-        }
+    private static func makeComposition(asset: AVAsset, track: AVAssetTrack, info: Info, plan p: Plan) -> AVVideoComposition {
+        let comp = AVMutableVideoComposition()
+        let inst = AVMutableVideoCompositionInstruction()
+        inst.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+        let li = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        let sx = p.out.width / max(1, info.size.width), sy = p.out.height / max(1, info.size.height)
+        li.setTransform(track.preferredTransform.concatenating(CGAffineTransform(scaleX: sx, y: sy)), at: .zero)
+        inst.layerInstructions = [li]
+        comp.instructions = [inst]
         comp.renderSize = p.out
-        comp.frameDuration = fd
+        comp.frameDuration = frameDuration(p.fps)
         comp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         comp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         comp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
@@ -476,13 +459,13 @@ final class VideoOptimizer: ObservableObject {
         ]
     }
 
-    private func encode(asset: AVAsset, track: AVAssetTrack, info: Info, plan p: Plan, key: String, amount: Double,
+    private func encode(asset: AVAsset, track: AVAssetTrack, info: Info, plan p: Plan,
                         to url: URL, role: String, title: String, flag: Flag) throws {
         let reader = try AVAssetReader(asset: asset)
-        let pixel: OSType = (p.alphaOut || key != "none") ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let pixel: OSType = p.alphaOut ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let output = AVAssetReaderVideoCompositionOutput(videoTracks: [track],
                                                          videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: pixel])
-        output.videoComposition = Self.makeComposition(asset: asset, track: track, info: info, plan: p, key: key, amount: amount)
+        output.videoComposition = Self.makeComposition(asset: asset, track: track, info: info, plan: p)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw OptError("the video can't be read") }
         reader.add(output)

@@ -100,7 +100,8 @@ struct ModLayerView: View {
             // .dymod scene mod: JSON scene + JavaScript, drawn natively (see ScriptedModHost / ModScene)
             ScriptedModView(mod: mod, instanceID: inst.id, size: size,
                             options: Dictionary(uniqueKeysWithValues: inst.options.map { ($0.key, $0.value.any) }),
-                            glass: inst.glass)
+                            glass: inst.glass,
+                            glow: inst.glow ?? mod.manifest.glow)
                 .id(inst.id.uuidString + "-" + String(mod.stamp))
         } else {
             Text(library.mod(inst.modID) == nil ? "Missing mod: " + inst.modID : "Old HTML mod (not supported): " + inst.modID)

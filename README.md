@@ -10,7 +10,7 @@ Layer stack, bottom to top:
 1. Background video (looping, muted)
 2. Built-in widgets (clock, date, text)
 3. **Mods set to "Behind subject"** (native built-ins and `.dymod` scene mods)
-4. Foreground video (with alpha) - the "subject" that gives the depth effect
+4. Foreground videos, up to 5 (each with an alpha matte) - the "subject" that gives the depth effect, stacked in list order
 5. **Mods set to "In front of subject"**
 
 ## Build
@@ -18,8 +18,12 @@ Layer stack, bottom to top:
 - Local: `bash scripts/build_app.sh` (Intel x86_64 build) (Xcode / Swift 5.5+).
 - Unsigned app: right-click > Open, or `xattr -cr Dynawall.app`.
 
-## Foreground video
-H.264 MP4 has no transparency. Use HEVC with alpha (.mov) or ProRes 4444.
+## Foreground videos
+Up to five cutout layers (Settings > Layers & Widgets > Foreground layers), each with its own on/off, opacity, fit and order.
+A foreground is a video with a real **alpha matte**: make it in Mask Studio (it exports HEVC with alpha, or ProRes 4444) or bring your own
+`.mov`. Dynawall reads the file's alpha and plays it as an overlay: there is no colour keying (the old Remove black / green / blue is gone)
+and no video composition or Core Image filter, so AVPlayerLayer hands the frames to the window server, which blends them on the GPU.
+H.264 MP4 has no transparency and would play as a solid picture (the row shows a warning). Old settings with a colour key are kept but switched off.
 
 ## First-run setup
 On every launch Dynawall checks which features are still off and, if any are, opens **Set up Dynawall**: start at login, control Music / Spotify /
@@ -35,11 +39,22 @@ Built to stay near 0% CPU on Intel Macs and hold 60 fps when it does play.
 - **Auto-optimizer.** Each picked video is analysed. If it is larger than the screen, above 60 fps, over-bitrate, 10-bit/HDR, or in a codec the Mac can't decode in hardware (ProRes, etc.), it is re-encoded once and cached in `~/Library/Application Support/Dynawall/Optimized/`: scaled to your screen's pixels (never upscaled), H.264 High 8-bit 4:2:0 (Quick Sync decode on every Intel Mac) or HEVC when hardware HEVC exists, bitrate = pixels x fps x bits-per-pixel, 2 s GOP, BT.709, no audio. Efficient files are played as they are. The old video keeps playing while a new one is encoding.
 - **Quality presets.** Efficient (cap 1080p), Balanced (cap 1440p), Crisp (cap 4K). Always limited to the biggest connected screen.
 - **Cutouts keep their transparency.** Foreground videos are checked by looking at real pixels (header flags are unreliable for ProRes 4444). The result is verified; if the encoder dropped the alpha it is thrown away. Order: HEVC with alpha, then ProRes 4444 at screen size, then the original. It never falls back to a format without alpha.
-- **Foreground keying is baked in.** Remove black / green / blue is applied once during optimization and stored as HEVC-with-alpha, so no live Core Image filter runs at play time. If HEVC-with-alpha can't be written on the Mac, the old live filter is used.
+- **No keying, no live filter.** Foregrounds are never filtered while playing. An HEVC-with-alpha cutout that already fits the screen is played as it is; ProRes 4444 is converted to HEVC with alpha once.
 - **Pauses when nobody can see it.** Per screen, when windows or a full-screen app cover the desktop; for everyone when the display sleeps, the Mac is locked, the screen saver runs, in Low Power Mode (default) or on battery (optional). Mods get `vw.paused = true` and system polling stops.
 - **Less background work.** The menu bar tint sync (was a 1280x720 frame decode + JPEG + wallpaper change every second) now probes a 192x108 thumbnail every 5 s (configurable / off) and only updates the system wallpaper when the colour really changed, at most every 10 s. Glass-text backdrops refresh every 1.5 s by default (configurable). Empty layers (no widgets / mods / foreground) are hidden so the compositor doesn't blend them. The bottom video layer is opaque.
 
 - **Smoother app, lighter glass.** Glass text and panels used a live blur (NSVisualEffectView), which WindowServer re-computes for every video frame; with several glass widgets this starves the rest of the UI. It now shows a blurred snapshot of the wallpaper that refreshes every few seconds (Settings > Performance, "Live blur" brings the old behaviour back). Settings writes are debounced, the font picker is built only when opened, imported-font CSS is cached, the audio FFT runs off the main thread, and now-playing polling is slower and no longer re-publishes the position every second.
+
+## Browser (YouTube / YouTube Music) detection
+With **Allow JavaScript from Apple Events** on (Settings > Media > "Turn on browser scripting"), Dynawall puts a small agent in the tab:
+- exact current time, end time, rate, paused / buffering and the real video id (the song is followed by id, not by page address);
+- **ads are filtered**: an ad is reported as "Advertisement" (no title, art, position or lyrics, not playing) and the song's own
+  timeline and lyrics come back, from the right place, when the ad ends;
+- a song that starts over (repeat / replay) gets a new `session`, so the timeline and lyrics restart from 0;
+- the followed tab is read on its own about once a second, and the page's own clock stamps each sample, so lyrics stay within ~0.1 s;
+- next / previous / play / pause / seek use the page's own buttons and find the tab by its id (the address changes every song).
+Without scripting the timeline is estimated (sound decides play / pause); its end and restarts come from the lyrics' length, ads cannot be
+detected, and play / pause / next / previous fall back to the system media keys.
 
 ## Mods
 **Make your own mod without Swift: `.dymod`.** A `.dymod` is a zip with `manifest.json` + `scene.json` (what to draw) and/or `main.js` (logic).
@@ -222,9 +237,9 @@ A mod does not receive its own messages. Use it to let one mod feed another (a s
 The **Ports Inspector** sample mod (`dy.ports-inspector`) shows the live clock, the lyrics state and every event: start there.
 
 ## Mask Studio
-Menu bar icon > Mask Studio... (or the button under the foreground picker).
+Menu bar icon > Mask Studio... (or the button in the foreground layers section).
 Open a video, mask out the subject, then Export: the result is saved as HEVC-with-alpha (or ProRes 4444) in
-`~/Library/Application Support/Dynawall/Cutouts/` and set as the foreground automatically.
+`~/Library/Application Support/Dynawall/Cutouts/` and added as a foreground layer automatically (it replaces layer 5 when all five are used).
 
 - Auto subject: People (macOS 12+) or Any subject (macOS 14+), using Apple's Vision framework.
 - Shapes: Keep (add) and Cut out (subtract) polygons with keyframes; shapes morph between keyframes.

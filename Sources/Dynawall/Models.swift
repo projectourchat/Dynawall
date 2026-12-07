@@ -28,17 +28,30 @@ struct WidgetItem: Codable, Identifiable, Equatable {
     var rot: ModRotation? = nil     // X / Y / Z rotation
 }
 
+/// One foreground video layer: a cutout with a real alpha channel (made in Mask Studio), drawn above the mods
+/// "behind subject". The alpha is read from the file and blended by the window server; Dynawall keys nothing.
+struct ForegroundLayer: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var path: String
+    var enabled = true
+    var opacity = 1.0
+    var fit = false              // false = fill the screen (crop), true = fit inside it
+
+    var url: URL? { path.isEmpty ? nil : URL(fileURLWithPath: path) }
+    var name: String { (path as NSString).lastPathComponent }
+}
+
 final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
+    /// Foreground layers are stacked in list order (the first is the lowest).
+    static let maxFronts = 5
 
     @Published var backVideoURL: URL? { didSet { save() } }
-    @Published var frontVideoURL: URL? { didSet { save() } }
+    @Published var fronts: [ForegroundLayer] { didSet { save() } }
     @Published var widgets: [WidgetItem] { didSet { save() } }
     @Published var mods: [ModInstance] { didSet { save() } }
     @Published var audioMode: String { didSet { save() } }
     @Published var audioApp: String { didSet { save() } }
-    @Published var frontKey: String { didSet { save() } }
-    @Published var keyAmount: Double { didSet { save() } }
     @Published var perf: PerfSettings { didSet { save() } }
 
     private struct Persisted: Codable {
@@ -48,34 +61,39 @@ final class SettingsStore: ObservableObject {
         var mods: [ModInstance]?
         var audioMode: String?
         var audioApp: String?
-        var frontKey: String?
+        var frontKey: String?       // old colour keying: read only to migrate
         var keyAmount: Double?
         var perf: PerfSettings?
+        var fronts: [ForegroundLayer]?
     }
     private let key = "settings.v1"
 
     private init() {
-        var b: URL?, f: URL?, w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", fk = "none", ka = 0.5, pf = PerfSettings()
+        var b: URL?, fr: [ForegroundLayer] = [], w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", pf = PerfSettings()
         if let d = UserDefaults.standard.data(forKey: key),
            let p = try? JSONDecoder().decode(Persisted.self, from: d) {
             b = p.back.map { URL(fileURLWithPath: $0) }
-            f = p.front.map { URL(fileURLWithPath: $0) }
+            if let list = p.fronts {
+                fr = list
+            } else if let f = p.front {
+                // one foreground from an older version. Colour keying is gone, so a keyed one would now cover the
+                // screen with a solid picture: keep it in the list but switched off.
+                var layer = ForegroundLayer(path: f)
+                layer.enabled = (p.frontKey ?? "none") == "none"
+                fr = [layer]
+            }
             w = p.widgets
             m = p.mods ?? []
             am = p.audioMode ?? "off"
             aa = p.audioApp ?? ""
-            fk = p.frontKey ?? "none"
-            ka = p.keyAmount ?? 0.5
             pf = p.perf ?? PerfSettings()
         }
         backVideoURL = b
-        frontVideoURL = f
+        fronts = Array(fr.prefix(SettingsStore.maxFronts))
         widgets = w
         mods = m
         audioMode = am
         audioApp = aa
-        frontKey = fk
-        keyAmount = ka
         perf = pf
     }
 
@@ -92,7 +110,7 @@ final class SettingsStore: ObservableObject {
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        let p = Persisted(back: backVideoURL?.path, front: frontVideoURL?.path, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: frontKey, keyAmount: keyAmount, perf: perf)
+        let p = Persisted(back: backVideoURL?.path, front: nil, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: nil, keyAmount: nil, perf: perf, fronts: fronts)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }
 }

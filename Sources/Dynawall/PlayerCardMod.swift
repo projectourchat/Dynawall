@@ -551,7 +551,7 @@ private struct CardLyrics: View {
     var body: some View {
         if let lyrics = ctx.lyrics {
             let running = (media?.isPlaying ?? false) && !ctx.isPaused
-            TimelineView(.animation(minimumInterval: 0.15, paused: !running)) { tl in
+            TimelineView(.animation(minimumInterval: 0.08, paused: !running)) { tl in
                 let pos = media?.position(at: tl.date) ?? 0
                 let w = lyrics.window(at: pos)
                 LyricsLines(prev: w.prev,

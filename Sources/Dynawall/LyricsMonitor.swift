@@ -102,6 +102,7 @@ final class LyricsMonitor: ObservableObject {
 
     private struct Query: Equatable {
         var trackID: String, title: String, artist: String, album: String, duration: Double, source: String
+        var isAd = false
     }
 
     private var bag = Set<AnyCancellable>()
@@ -117,7 +118,7 @@ final class LyricsMonitor: ObservableObject {
         NowPlayingMonitor.shared.$media
             .map { m -> Query? in
                 m.map { Query(trackID: $0.trackID, title: $0.title, artist: $0.artist, album: $0.album,
-                              duration: $0.duration.rounded(), source: $0.source) }
+                              duration: $0.duration.rounded(), source: $0.source, isAd: $0.isAd) }
             }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
@@ -157,6 +158,8 @@ final class LyricsMonitor: ObservableObject {
     private func setState(_ st: String, _ text: String) { if state != st { state = st }; if status != text { status = text } }
 
     private func apply(_ r: LyricsInfo, for m: MediaInfo) {
+        if m.isAd { return }                       // never show a song's lyrics over an ad
+        DurationHints.set(m.trackID, r.duration)   // lets the browser provider end / restart its timeline without scripting
         lyrics = r
         if r.instrumental { setState("instrumental", "Instrumental") }
         else if r.synced { setState("found", "Synced lyrics (\(r.lines.count) lines) · \(r.source)") }
@@ -175,7 +178,7 @@ final class LyricsMonitor: ObservableObject {
             setState("idle", "Nothing playing")
             return
         }
-        let key = m.trackID + "|" + m.title
+        let key = m.trackID + "|" + m.title + (m.isAd ? "|ad" : "")
         if key == currentKey { return }
         currentKey = key
         if lyrics != nil { lyrics = nil }
@@ -227,7 +230,7 @@ final class LyricsMonitor: ObservableObject {
         }
         let cands = Self.candidates(artist: q.artist, title: q.title, source: q.source)
         guard let first = cands.first else { return nil }
-        let sig = ("v3|" + first.artist + "|" + first.title + "|" + String(Int(q.duration / 3))).lowercased()
+        let sig = ("v4|" + first.artist + "|" + first.title + "|" + String(Int(q.duration / 3))).lowercased()
         if !fresh {
             if var hit = memory[sig] { hit.trackID = q.trackID; return hit }
             let file = cacheFile(sig)
@@ -321,9 +324,14 @@ final class LyricsMonitor: ObservableObject {
               let hits = try? JSONDecoder().decode([Hit].self, from: d) else { return nil }
         let usable = hits.filter { ($0.syncedLyrics ?? "").isEmpty == false || ($0.plainLyrics ?? "").isEmpty == false || $0.instrumental == true }
         func close(_ h: Hit) -> Bool { duration <= 0 || abs((h.duration ?? 0) - duration) <= 4 }
-        return usable.first(where: { close($0) && !($0.syncedLyrics ?? "").isEmpty })
-            ?? usable.first(where: { close($0) })
-            ?? usable.first(where: { !($0.syncedLyrics ?? "").isEmpty })
+        // the version whose length is nearest to the song wins (a wrong cut of the song would show lines at the wrong time)
+        func nearest(_ list: [Hit]) -> Hit? {
+            duration > 0 ? list.min(by: { abs(($0.duration ?? 0) - duration) < abs(($1.duration ?? 0) - duration) }) : list.first
+        }
+        let synced = usable.filter { !($0.syncedLyrics ?? "").isEmpty }
+        return nearest(synced.filter { close($0) })
+            ?? nearest(usable.filter { close($0) })
+            ?? nearest(synced)
     }
 
     private static func normalized(_ s: String) -> String {
@@ -341,12 +349,16 @@ final class LyricsMonitor: ObservableObject {
             return !n.isEmpty && wanted.contains { $0.contains(n) || n.contains($0) }
         }
         func close(_ h: Hit) -> Bool { duration <= 0 || abs((h.duration ?? 0) - duration) <= 6 }
+        func nearest(_ list: [Hit]) -> Hit? {
+            duration > 0 ? list.min(by: { abs(($0.duration ?? 0) - duration) < abs(($1.duration ?? 0) - duration) }) : list.first
+        }
         let usable = hits.filter {
             titleOK($0) && (($0.syncedLyrics ?? "").isEmpty == false || ($0.plainLyrics ?? "").isEmpty == false || $0.instrumental == true)
         }
-        return usable.first(where: { close($0) && !($0.syncedLyrics ?? "").isEmpty })
-            ?? usable.first(where: { !($0.syncedLyrics ?? "").isEmpty })
-            ?? usable.first(where: { close($0) })
+        let synced = usable.filter { !($0.syncedLyrics ?? "").isEmpty }
+        return nearest(synced.filter { close($0) })
+            ?? nearest(synced)
+            ?? nearest(usable.filter { close($0) })
     }
 
     private static func build(_ h: Hit, trackID: String) -> LyricsInfo? {

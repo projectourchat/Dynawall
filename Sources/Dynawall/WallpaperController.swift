@@ -9,8 +9,6 @@ final class LoopingVideoView: NSView {
     private var player: AVQueuePlayer?
     private var looper: AVPlayerLooper?
     private(set) var currentURL: URL?
-    private var currentKey = "none"
-    private var currentAmount = 0.5
     private var wantsPause = false
 
     /// Playback position inside the current loop, used to grab the frame that is on screen right now.
@@ -49,29 +47,36 @@ final class LoopingVideoView: NSView {
         playerLayer.frame = bounds
     }
 
-    /// key: "none" uses the file's own alpha; "black" / "green" / "blue" key that colour out (live filter, only
-    /// used when the keying could not be baked into the file).
-    func load(_ url: URL?, key: String = "none", amount: Double = 0.5) {
-        if url == currentURL, url != nil, key == currentKey, amount == currentAmount { return }
+    /// Plays the file as it is. For a foreground cutout the file's own alpha matte is what makes the see-through
+    /// parts: there is no video composition and no Core Image filter, so the decoder feeds the layer directly and the
+    /// window server blends it (premultiplied alpha) with the layers below.
+    func load(_ url: URL?) {
+        if url == currentURL, url != nil { return }
         player?.pause()
         looper = nil
         player = nil
         playerLayer.player = nil
         currentURL = url
-        currentKey = key
-        currentAmount = amount
         guard let url = url else { return }
         let p = AVQueuePlayer()
         p.isMuted = true
         p.volume = 0
         p.automaticallyWaitsToMinimizeStalling = false
         if #available(macOS 12.0, *) { p.preventsDisplaySleepDuringVideoPlayback = false }
-        let item = VideoKey.makeItem(url: url, key: key, amount: amount)
+        let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 2
         looper = AVPlayerLooper(player: p, templateItem: item)
         player = p
         playerLayer.player = p
         if !wantsPause { p.play() }
+    }
+
+    /// Opacity of the whole layer (done by the compositor) and how the picture is fitted.
+    func setStyle(opacity: Double, fit: Bool) {
+        let o = Float(min(1, max(0, opacity)))
+        if layer?.opacity != o { layer?.opacity = o }
+        let g: AVLayerVideoGravity = fit ? .resizeAspect : .resizeAspectFill
+        if playerLayer.videoGravity != g { playerLayer.videoGravity = g }
     }
 
     func setPaused(_ paused: Bool) {
@@ -85,7 +90,8 @@ final class LoopingVideoView: NSView {
 /// (above the system wallpaper, below desktop icons).
 final class WallpaperWindow: NSWindow {
     let back = LoopingVideoView(opaque: true)
-    let front = LoopingVideoView()
+    /// Up to SettingsStore.maxFronts cutout layers, lowest first. Empty ones are hidden (the compositor skips them).
+    let fronts: [LoopingVideoView] = (0..<SettingsStore.maxFronts).map { _ in LoopingVideoView() }
     let screenRef: NSScreen
     let widgets: NSHostingView<WidgetLayerView>
     let modsBG: NSHostingView<ModLayerView>
@@ -115,8 +121,9 @@ final class WallpaperWindow: NSWindow {
         isReleasedWhenClosed = false
 
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        // Order matters: back -> background mods -> widgets -> mods (behind subject) -> front -> mods (in front)
-        for v in [back, modsBG, widgets, modsMid, front, modsTop] as [NSView] {
+        // Order matters: back -> background mods -> widgets -> mods (behind subject) -> foregrounds -> mods (in front)
+        let order: [NSView] = [back, modsBG, widgets, modsMid] + fronts + [modsTop]
+        for v in order {
             v.frame = container.bounds
             v.autoresizingMask = [.width, .height]
             container.addSubview(v)
@@ -139,7 +146,11 @@ final class WallpaperWindow: NSWindow {
     /// Layers with nothing on them are hidden, so the compositor doesn't blend empty transparent surfaces
     /// over the video 60 times a second.
     func applyVisibility(_ store: SettingsStore) {
-        front.isHidden = store.frontVideoURL == nil
+        for (i, v) in fronts.enumerated() {
+            let l = i < store.fronts.count ? store.fronts[i] : nil
+            v.isHidden = !(l?.enabled == true && l?.url != nil)
+            v.setStyle(opacity: l?.opacity ?? 1, fit: l?.fit ?? false)
+        }
         widgets.isHidden = store.widgets.isEmpty
         func has(_ l: ModLayer) -> Bool { store.mods.contains { $0.enabled && $0.layer == l } }
         modsBG.isHidden = !has(.background)
@@ -161,7 +172,9 @@ final class WallpaperController {
     private var bag = Set<AnyCancellable>()
     private(set) var paused = false
     private var governor: PlaybackGovernor!
-    private var current: [String: OptimizedVideo] = [:]
+    private struct Slot { var key: String; var role: String; var video: OptimizedVideo? }
+    private var back: OptimizedVideo?
+    private var slots: [Slot?] = Array(repeating: nil, count: SettingsStore.maxFronts)
     private var lastPerf: PerfSettings
     private var refreshWork: DispatchWorkItem?
     private var reencodeWork: DispatchWorkItem?
@@ -177,12 +190,11 @@ final class WallpaperController {
         store.$backVideoURL.dropFirst().sink { [weak self] u in
             self?.resolveBack(u, perf: store.perf)
         }.store(in: &bag)
-        Publishers.CombineLatest3(store.$frontVideoURL, store.$frontKey, store.$keyAmount)
+        store.$fronts
             .dropFirst()
             .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
-            .sink { [weak self] u, k, a in
-                self?.resolveFront(u, key: k, amount: a, perf: store.perf)
-            }.store(in: &bag)
+            .sink { [weak self] _ in self?.syncFronts() }
+            .store(in: &bag)
 
         // Any settings change: refresh which layers are visible (after the change has landed).
         store.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
@@ -216,43 +228,66 @@ final class WallpaperController {
 
     private func resolveAll() {
         resolveBack(store.backVideoURL, perf: store.perf)
-        resolveFront(store.frontVideoURL, key: store.frontKey, amount: store.keyAmount, perf: store.perf)
+        syncFronts(reload: true)
+    }
+
+    static func role(for id: UUID) -> String { "front-" + id.uuidString }
+
+    private func updateActive() {
+        Self.activeFiles = ([back?.url] + slots.map { $0?.video?.url }).compactMap { $0 }
     }
 
     private func resolveBack(_ u: URL?, perf: PerfSettings, force: Bool = false) {
         guard let u = u else {
             VideoOptimizer.shared.cancel(role: "back")
-            current["back"] = nil
+            back = nil
             windows.forEach { $0.back.load(nil) }
             DesktopSync.shared.apply(video: nil)
-            Self.activeFiles = current.values.map { $0.url }
+            updateActive()
             return
         }
         DesktopSync.shared.apply(video: u)
         // The previous video keeps playing while a new one is being optimized.
-        VideoOptimizer.shared.resolve(url: u, role: "back", isForeground: false, key: "none", amount: 0, perf: perf, force: force) { [weak self] r in
+        VideoOptimizer.shared.resolve(url: u, role: "back", isForeground: false, perf: perf, force: force) { [weak self] r in
             guard let self = self else { return }
-            self.current["back"] = r
-            self.windows.forEach { $0.back.load(r.url); }
-            Self.activeFiles = self.current.values.map { $0.url }
+            self.back = r
+            self.windows.forEach { $0.back.load(r.url) }
+            self.updateActive()
             if force { VideoOptimizer.shared.clearCache(keeping: Set(Self.activeFiles)) }
         }
     }
 
-    private func resolveFront(_ u: URL?, key: String, amount: Double, perf: PerfSettings, force: Bool = false) {
-        guard let u = u else {
-            VideoOptimizer.shared.cancel(role: "front")
-            current["front"] = nil
-            windows.forEach { $0.front.load(nil) }
-            Self.activeFiles = current.values.map { $0.url }
-            return
+    /// Makes the playing foregrounds match Settings: slot i shows layer i of the list. A slot is only touched when
+    /// its layer or file changed (or `reload` / `force`), so editing opacity never restarts a video.
+    private func syncFronts(reload: Bool = false, force: Bool = false) {
+        let perf = store.perf
+        let layers = Array(store.fronts.prefix(SettingsStore.maxFronts))
+        for i in 0..<SettingsStore.maxFronts {
+            guard i < layers.count, layers[i].enabled, let url = layers[i].url else { clearSlot(i); continue }
+            let key = "\(layers[i].id.uuidString)|\(url.path)"
+            if !reload && !force && slots[i]?.key == key { continue }
+            resolveFront(slot: i, key: key, url: url, role: Self.role(for: layers[i].id), perf: perf, force: force)
         }
-        VideoOptimizer.shared.resolve(url: u, role: "front", isForeground: true, key: key, amount: amount, perf: perf, force: force) { [weak self] r in
-            guard let self = self else { return }
-            self.current["front"] = r
-            // baked: the key is already in the file's alpha channel; otherwise fall back to the live filter
-            self.windows.forEach { $0.front.load(r.url, key: r.baked ? "none" : key, amount: amount) }
-            Self.activeFiles = self.current.values.map { $0.url }
+        windows.forEach { $0.applyVisibility(store) }
+    }
+
+    private func clearSlot(_ i: Int) {
+        guard let s = slots[i] else { return }
+        VideoOptimizer.shared.cancel(role: s.role)
+        slots[i] = nil
+        windows.forEach { $0.fronts[i].load(nil) }
+        updateActive()
+    }
+
+    private func resolveFront(slot i: Int, key: String, url: URL, role: String, perf: PerfSettings, force: Bool) {
+        if let old = slots[i], old.role != role { clearSlot(i) }   // another layer moved into this slot
+        // the previous file of the same layer keeps playing while the new one is being optimized
+        slots[i] = Slot(key: key, role: role, video: slots[i]?.video)
+        VideoOptimizer.shared.resolve(url: url, role: role, isForeground: true, perf: perf, force: force) { [weak self] r in
+            guard let self = self, self.slots[i]?.key == key else { return }
+            self.slots[i]?.video = r
+            self.windows.forEach { $0.fronts[i].load(r.url) }
+            self.updateActive()
             if force { VideoOptimizer.shared.clearCache(keeping: Set(Self.activeFiles)) }
         }
     }
@@ -260,7 +295,7 @@ final class WallpaperController {
     /// Settings > Performance > "Re-optimize": encodes the current videos again; the old files are removed afterwards.
     func reoptimizeAll() {
         resolveBack(store.backVideoURL, perf: store.perf, force: true)
-        resolveFront(store.frontVideoURL, key: store.frontKey, amount: store.keyAmount, perf: store.perf, force: true)
+        syncFronts(force: true)
     }
 
     // MARK: windows
@@ -270,8 +305,8 @@ final class WallpaperController {
         windows = NSScreen.screens.map { WallpaperWindow(screen: $0, store: store) }
         for w in windows {
             w.onOcclusion = { [weak self] in self?.scheduleRefresh() }
-            if let b = current["back"] { w.back.load(b.url) }
-            if let f = current["front"] { w.front.load(f.url, key: f.baked ? "none" : store.frontKey, amount: store.keyAmount) }
+            if let b = back { w.back.load(b.url) }
+            for (i, s) in slots.enumerated() { if let v = s?.video { w.fronts[i].load(v.url) } }
             w.orderBack(nil)
         }
         refreshPlayback()
@@ -303,7 +338,7 @@ final class WallpaperController {
         for w in windows {
             let p = all || (perf.pauseWhenCovered && w.covered)
             w.back.setPaused(p)
-            w.front.setPaused(p)
+            w.fronts.forEach { $0.setPaused(p) }
             if !p { anyPlaying = true }
         }
         // mods see `vw.paused`, and the background timers stand down too

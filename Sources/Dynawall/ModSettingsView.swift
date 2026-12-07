@@ -234,7 +234,12 @@ struct ModInstanceEditor: View {
                     }
                 }
             }
-            GlassControls(glass: $inst.glass, defaultPadding: 0)
+            Group {
+                GlassControls(glass: $inst.glass, defaultPadding: 0)
+                if mod?.isScene == true {
+                    GlowControls(glow: $inst.glow, base: mod?.manifest.glow)
+                }
+            }
             if let opts = mod?.manifest.options, !opts.isEmpty {
                 Text("Options").font(.subheadline).padding(.top, 4)
                 ForEach(Array(visibleRows(opts).enumerated()), id: \.offset) { _, row in

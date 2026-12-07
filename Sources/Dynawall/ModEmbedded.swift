@@ -3,7 +3,7 @@
 
 enum ModEmbedded {
     static let prelude = #"""
-// Dynawall mod runtime (API v3). Runs inside JavaScriptCore, one context per mod instance.
+// Dynawall mod runtime (API v4). Runs inside JavaScriptCore, one context per mod instance.
 // The host (ScriptedModHost.swift) feeds it state and draws the scene tree it returns.
 // This file is embedded into the app by scripts/embed_sdk.py — edit it here, then re-run that script.
 (function (G) {
@@ -37,7 +37,7 @@ enum ModEmbedded {
   };
 
   var dy = {
-    apiVersion: 3, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
+    apiVersion: 4, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
     media: null, lyrics: null, lyricsState: "off", lyricPlaceholder: "", lyric: null,
     audio: null, system: {}, time: new Date(), paused: false, vars: {}
   };
@@ -423,8 +423,26 @@ enum ModEmbedded {
 """#
 
     static let typings = #"""
-// Dynawall mod API v3 — typings for editor autocomplete.
+// Dynawall mod API v4 — typings for editor autocomplete.
 // Put this next to main.js and add:   // @ts-check   and   /// <reference path="dy.d.ts" />
+
+type DyGlowPreset = "soft" | "neon" | "cinematic" | "streak" | "dreamy";
+/** Deep Glow: an HDR optical bloom made from the node's own bright parts (needs api 4). */
+interface DyGlow {
+  /** start from a preset, then override single values */
+  preset?: DyGlowPreset;
+  /** linear-light luminance above which things glow, 0…1.5 (default 0.35) */ threshold?: number;
+  /** softness of the threshold edge, 0…1 (default 0.5) */ knee?: number;
+  /** exposure, 0…8; 0 = off (default 1) */ intensity?: number;
+  /** reach of the halo in points, 2…200 (default 24). Points, so 1x and 2x screens look the same */ radius?: number;
+  /** 0.5 = physical inverse-square; lower = hazier, higher = tighter (default 0.5) */ falloff?: number;
+  /** -1…1: > 0 stretches the halo into a horizontal streak, < 0 vertical (default 0) */ anamorphic?: number;
+  /** 0…1 chromatic aberration (red / blue fringes) in the halo (default 0) */ chroma?: number;
+  /** 0…1 lens dirt that only lights up near bright parts (default 0) */ dirt?: number;
+  /** multiplies the halo colour (default white = the content's own colour) */ tint?: string;
+  tone?: "aces" | "reinhard";
+  /** "add" = soft additive (default), "screen" */ blend?: "add" | "screen";
+}
 
 type DyColor = string; // "#RRGGBB", "#RRGGBBAA", "#RGB" or white/black/clear/red/green/blue/yellow/orange/pink/purple/gray
 
@@ -434,6 +452,8 @@ interface DyStyle {
   bg?: DyColor; radius?: number;
   /** system glass panel behind the node. true = the glass look the user set for this mod (Settings); or force "frosted" | "bright" | "liquid" */
   glass?: boolean | "frosted" | "bright" | "liquid";
+  /** Deep Glow around this node. true = the glow look the user / manifest chose for this mod; a preset name or an object is your own look. At most 4 glowing nodes per mod. */
+  glow?: boolean | DyGlowPreset | DyGlow;
   opacity?: number; rotate?: number; scale?: number; x?: number; y?: number; blur?: number;
   shadow?: DyColor; shadowBlur?: number;
 }
@@ -543,11 +563,12 @@ declare const dy: Dy;
   "author": "you",
   "version": "1.0",
   "kind": "scene",
-  "api": 3,
+  "api": 4,
   "width": 360,
   "height": 130,
   "tick": 1,
   "glass": "liquid",
+  "glow": "soft",
   "options": [
     { "id": "format", "label": "Time format", "type": "choice", "default": "HH:mm", "choices": ["HH:mm|24-hour", "h:mm|12-hour", "HH:mm:ss|24-hour with seconds"] },
     { "id": "size", "label": "Size", "type": "number", "default": 72, "min": 24, "max": 160 },
@@ -560,7 +581,7 @@ declare const dy: Dy;
   "type": "vstack",
   "spacing": 2,
   "children": [
-    { "type": "text", "text": "=fmt(time, options.format)", "size": "=options.size", "weight": "thin", "design": "rounded", "digits": true, "color": "=options.color", "glassText": true },
+    { "type": "text", "text": "=fmt(time, options.format)", "size": "=options.size", "weight": "thin", "design": "rounded", "digits": true, "color": "=options.color", "glassText": true, "glow": true },
     { "type": "text", "text": "=fmt(time, 'EEEE, d MMMM')", "size": 16, "color": "=options.color", "opacity": 0.7 }
   ]
 }

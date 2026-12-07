@@ -11,8 +11,8 @@ struct LayersSettingsView: View {
                 GroupBox(label: Text("Video layers").font(.headline)) {
                     VStack(alignment: .leading, spacing: 10) {
                         VideoPicker(title: "Background (bottom)", url: $store.backVideoURL)
-                        VideoPicker(title: "Foreground (top, needs transparency)", url: $store.frontVideoURL)
-                        ForegroundKeyControls(store: store)
+                        Divider()
+                        ForegroundLayersControls(store: store)
                     }.padding(6)
                 }
 
