@@ -1,21 +1,34 @@
 // Dynawall · by Neoblizz7x
-// Native macOS frosted-glass UI (Sonoma 14 → latest).
-// All on-screen glass uses NSVisualEffectView / system materials.
-// WindowServer owns downsample + blur + vibrancy + caching.
-// No custom CIGaussian / snapshot path remains.
+// Native macOS frosted-glass UI (Sonoma 14 → latest) + shared material model.
+// System backend: NSVisualEffectView / WindowServer single-pass backdrop.
+// Liquid backend (Stage 3+): custom Metal optical pipeline (see GlassRenderer.swift).
+// Material definitions (GlassConfig / GlassStyle) are shared by both backends.
 
 import SwiftUI
 import AppKit
 
 enum GlassStyle: String, Codable, CaseIterable, Identifiable {
     case off, frosted, bright, liquid
+    /// Stage 5 material presets (Liquid Engine; system backend uses closest native look).
+    case crystal, water, prismatic, smoked, iridescent
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .off:     return "Off"
-        case .frosted: return "Frosted"
-        case .bright:  return "Bright frosted"
-        case .liquid:  return "Liquid"
+        case .off:        return "Off"
+        case .frosted:    return "Frosted"
+        case .bright:     return "Bright frosted"
+        case .liquid:     return "Liquid"
+        case .crystal:    return "Crystal"
+        case .water:      return "Water"
+        case .prismatic:  return "Prismatic"
+        case .smoked:     return "Smoked"
+        case .iridescent: return "Iridescent"
+        }
+    }
+    var isAdvancedMaterial: Bool {
+        switch self {
+        case .crystal, .water, .prismatic, .smoked, .iridescent: return true
+        default: return false
         }
     }
 }
@@ -82,6 +95,21 @@ struct GlassConfig: Codable, Equatable {
         case .liquid:
             g.tint = "#FFFFFF"; g.tintOpacity = 0.12; g.corner = 34; g.border = 0.85
             g.blur = 0.9; g.highlight = 0.9; g.glow = 0.55
+        case .crystal:
+            g.tint = "#E8F4FF"; g.tintOpacity = 0.08; g.corner = 22; g.border = 0.9
+            g.blur = 0.35; g.highlight = 1.0; g.glow = 0.3
+        case .water:
+            g.tint = "#C8E8FF"; g.tintOpacity = 0.10; g.corner = 30; g.border = 0.7
+            g.blur = 0.55; g.highlight = 0.85; g.glow = 0.4
+        case .prismatic:
+            g.tint = "#FFFFFF"; g.tintOpacity = 0.06; g.corner = 20; g.border = 0.95
+            g.blur = 0.25; g.highlight = 1.0; g.glow = 0.35
+        case .smoked:
+            g.tint = "#1A1A22"; g.tintOpacity = 0.55; g.corner = 26; g.border = 0.5
+            g.blur = 0.75; g.highlight = 0.4; g.glow = 0.15
+        case .iridescent:
+            g.tint = "#F0E8FF"; g.tintOpacity = 0.12; g.corner = 28; g.border = 0.85
+            g.blur = 0.4; g.highlight = 0.95; g.glow = 0.5
         }
         return g
     }
@@ -111,8 +139,8 @@ struct GlassGlyphs: View {
     }
 
     var body: some View {
-        let dark   = cfg.style == .frosted
-        let liquid = cfg.style == .liquid
+        let dark   = cfg.style == .frosted || cfg.style == .smoked
+        let liquid = cfg.style == .liquid || cfg.style.isAdvancedMaterial
         ZStack {
             if liquid && cfg.glow > 0 {
                 label()
@@ -156,13 +184,13 @@ struct GlassBackground: View {
         let shape = RoundedRectangle(cornerRadius: CGFloat(cfg.corner), style: .continuous)
         ZStack {
             // Native system material, clipped to the continuous rounded rect
-            GlassBlur(dark: cfg.style == .frosted, blur: cfg.blur, style: cfg.style)
+            GlassBlur(dark: cfg.style == .frosted || cfg.style == .smoked, blur: cfg.blur, style: cfg.style)
                 .clipShape(shape)
 
             // Tint overlay
             shape.fill(Color(hex: cfg.tint).opacity(cfg.tintOpacity))
 
-            if cfg.style == .liquid {
+            if cfg.style == .liquid || cfg.style.isAdvancedMaterial {
                 // Soft sheen + inner light gathering + bright bevel rim
                 shape.fill(
                     LinearGradient(
@@ -225,7 +253,7 @@ struct GlassControls: View {
             .pickerStyle(SegmentedPickerStyle())
 
             if cfg.isOn {
-                Text("Uses macOS system materials (NSVisualEffectView). WindowServer performs the blur.")
+                Text("Material look for this surface. Global renderer (Settings → Performance → Glass Rendering) chooses System or Liquid Engine.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -246,7 +274,7 @@ struct GlassControls: View {
                 }
                 slider("Corner", bind(\.corner), 8...48)
                 slider("Border", bind(\.border), 0...1)
-                if cfg.style == .liquid {
+                if cfg.style == .liquid || cfg.style.isAdvancedMaterial {
                     slider("Highlight", bind(\.highlight), 0...1)
                     slider("Glow", bind(\.glow), 0...1)
                 }
@@ -263,6 +291,29 @@ struct GlassControls: View {
         HStack {
             Text(label).frame(width: 90, alignment: .leading)
             Slider(value: v, in: r)
+        }
+    }
+}
+
+// MARK: - Unified glass panel (system or liquid)
+
+/// Chooses System Frosted or Liquid Engine based on the central resolver.
+/// Existing call sites can keep using `GlassBackground`; new code can use this
+/// when they want automatic backend selection.
+struct UnifiedGlassBackground: View {
+    let material: GlassConfig
+    var preference: GlassRendererPreference = .inherit
+    @State private var surfaceID = UUID()
+
+    var body: some View {
+        let resolved = GlassRendererManager.shared.resolve(material: material, preference: preference)
+        Group {
+            if let cfg = resolved, cfg.renderer == .liquid, LiquidGlassEngine.shared != nil {
+                LiquidGlassView(configuration: cfg, surfaceID: surfaceID)
+                    .clipShape(RoundedRectangle(cornerRadius: CGFloat(material.corner), style: .continuous))
+            } else {
+                GlassBackground(cfg: material)
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 // Loads every template exactly as the host does (scene.json / main.js + manifest defaults) and renders it with fake live data.
 const vm = require("vm"), fs = require("fs"), path = require("path"), assert = require("assert");
 const prelude = fs.readFileSync(path.join(__dirname, "../runtime/prelude.js"), "utf8");
-const KNOWN = new Set(["stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "graph", "gauge", "spacer"]);
+const KNOWN = new Set(["stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "graph", "gauge", "spacer", "material"]);
 
 function run(name, data, tickData) {
   const dir = path.join(__dirname, "../templates", name);

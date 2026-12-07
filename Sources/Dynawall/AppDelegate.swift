@@ -13,6 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         FontLibrary.shared.reload()
         ModLibrary.shared.installBuiltins()
         ModLibrary.shared.updateWatcher()
+        // Initialise the glass renderer manager so it observes SettingsStore.glass
+        // and can perform live switching / fallback.
+        _ = GlassRendererManager.shared
         controller = WallpaperController(store: .shared)
         AudioController.shared.start(store: .shared)
 

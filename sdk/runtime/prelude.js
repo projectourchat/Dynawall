@@ -33,7 +33,7 @@
   };
 
   var dy = {
-    apiVersion: 4, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
+    apiVersion: 5, modID: "", permissions: [], options: {}, size: { width: 0, height: 0 },
     media: null, lyrics: null, lyricsState: "off", lyricPlaceholder: "", lyric: null,
     audio: null, system: {}, time: new Date(), paused: false, vars: {}
   };
@@ -325,6 +325,78 @@
     lyrics: lyricsPort, bus: dy.bus
   };
 
+
+  // ---------- materials (API 5): high-level liquid-glass helpers ----------
+  // Builds a scene node envelope. Does not expose GPU resources.
+  // Usage: dy.materials.create({ preset: "crystal", refraction: 0.75 })
+  //        or embed as a child container: { type: "material", material: {...}, children: [...] }
+  var MATERIAL_PRESETS = {
+    frosted:    { preset: "frosted",    optics: { ior: 1.52, refraction: 0.15, dispersion: 0,    fresnel: 0.35, thickness: 0.55 }, surface: { roughness: 0.72, radius: 24 } },
+    bright:     { preset: "bright",     optics: { ior: 1.50, refraction: 0.28, dispersion: 0,    fresnel: 0.55, thickness: 0.45 }, surface: { roughness: 0.40, radius: 26 } },
+    liquid:     { preset: "liquid",     optics: { ior: 1.40, refraction: 0.70, dispersion: 0,    fresnel: 0.90, thickness: 0.90 }, surface: { roughness: 0.12, radius: 34 }, animation: { enabled: true, speed: 0.45, fluidIntensity: 0.25 } },
+    crystal:    { preset: "crystal",    optics: { ior: 1.55, refraction: 0.85, dispersion: 0.12, fresnel: 0.95, thickness: 0.85 }, surface: { roughness: 0.06, radius: 22 } },
+    water:      { preset: "water",      optics: { ior: 1.333,refraction: 0.75, dispersion: 0,    fresnel: 0.80, thickness: 1.00 }, surface: { roughness: 0.08, radius: 30 }, animation: { enabled: true, speed: 0.6, fluidIntensity: 0.55 }, lighting: { caustics: true, edgeLight: 0.7 } },
+    prismatic:  { preset: "prismatic",  optics: { ior: 1.62, refraction: 0.90, dispersion: 0.35, fresnel: 1.00, thickness: 0.70 }, surface: { roughness: 0.05, radius: 20 } },
+    smoked:     { preset: "smoked",     optics: { ior: 1.50, refraction: 0.20, dispersion: 0,    fresnel: 0.40, thickness: 0.90 }, surface: { roughness: 0.45, radius: 26 } },
+    iridescent: { preset: "iridescent", optics: { ior: 1.48, refraction: 0.55, dispersion: 0.08, fresnel: 0.90, thickness: 0.60 }, surface: { roughness: 0.10, radius: 28 }, lighting: { edgeLight: 0.9 } }
+  };
+  function deepMerge(a, b) {
+    if (!b) return a;
+    var o = {};
+    for (var k in a) o[k] = a[k];
+    for (var k in b) {
+      if (b[k] && typeof b[k] === "object" && !Array.isArray(b[k]) && a[k] && typeof a[k] === "object")
+        o[k] = deepMerge(a[k], b[k]);
+      else if (b[k] !== undefined) o[k] = b[k];
+    }
+    return o;
+  }
+  dy.materials = {
+    presets: function () { return Object.keys(MATERIAL_PRESETS); },
+    /** Build a material description object (for node.glass or type:"material"). */
+    create: function (opts) {
+      opts = opts || {};
+      var base = MATERIAL_PRESETS[opts.preset || "liquid"] || MATERIAL_PRESETS.liquid;
+      var mat = {
+        type: "liquidGlass",
+        preset: opts.preset || base.preset || "liquid",
+        optics: deepMerge(base.optics || {}, opts.optics || {}),
+        surface: deepMerge(base.surface || {}, opts.surface || {}),
+        lighting: deepMerge(base.lighting || {}, opts.lighting || {}),
+        animation: deepMerge(base.animation || {}, opts.animation || {})
+      };
+      // Flat convenience overrides
+      if (opts.ior != null) mat.optics.ior = opts.ior;
+      if (opts.refraction != null) mat.optics.refraction = opts.refraction;
+      if (opts.dispersion != null) mat.optics.dispersion = opts.dispersion;
+      if (opts.fresnel != null) mat.optics.fresnel = opts.fresnel;
+      if (opts.thickness != null) mat.optics.thickness = opts.thickness;
+      if (opts.roughness != null) mat.surface.roughness = opts.roughness;
+      if (opts.radius != null) mat.surface.radius = opts.radius;
+      if (opts.fluidIntensity != null) {
+        mat.animation = mat.animation || {};
+        mat.animation.enabled = true;
+        mat.animation.fluidIntensity = opts.fluidIntensity;
+      }
+      if (opts.speed != null) {
+        mat.animation = mat.animation || {};
+        mat.animation.speed = opts.speed;
+      }
+      if (opts.caustics != null) {
+        mat.lighting = mat.lighting || {};
+        mat.lighting.caustics = !!opts.caustics;
+      }
+      return mat;
+    },
+    /** Wrap children in a material container node for dy.render(). */
+    container: function (opts, children) {
+      return {
+        type: "material",
+        material: dy.materials.create(opts),
+        children: Array.isArray(children) ? children : (children ? [children] : [])
+      };
+    }
+  };
 
   // ---------- series: rolling history for realtime graphs ----------
   // dy.series("cpu", {size: 120, interval: 1000}) -> a ring buffer. Push samples, hand .values() to a "graph" node.

@@ -1,8 +1,7 @@
 // Dynawall · by Neoblizz7x
-// Native macOS 14+ (Sonoma / Sequoia) frosted-glass pipeline.
-// Uses NSVisualEffectView → WindowServer single-pass backdrop blur
-// (downsample + Gaussian + tint). No custom CI filters, no periodic
-// snapshots. GPU-accelerated, system-cached.
+// System Frosted Glass backend (NSVisualEffectView → WindowServer).
+// Part of the Universal Glass Rendering Engine (see GlassRenderer.swift).
+// Single-pass hardware backdrop blur; no custom CI filters or snapshots.
 
 import SwiftUI
 import AppKit
@@ -26,20 +25,23 @@ struct EffectBlur: NSViewRepresentable {
     }
 
     func updateNSView(_ v: NSVisualEffectView, context: Context) {
-        // Map style → system material (Sonoma+ materials give the best look)
+        // Map style → system material (Sonoma+ materials give the best look).
+        // Advanced Stage 5 styles fall back to the closest native material.
         switch style {
         case .off:
             v.material = .windowBackground
             v.isEmphasized = false
-        case .frosted:
+        case .frosted, .smoked:
             v.material = dark ? .hudWindow : .popover
             v.isEmphasized = true
         case .bright:
             v.material = .headerView
             v.isEmphasized = true
-        case .liquid:
-            // Closest to the modern “Liquid Glass” / ultra-thin vibrancy
+        case .liquid, .water, .iridescent:
             v.material = .fullScreenUI
+            v.isEmphasized = true
+        case .crystal, .prismatic:
+            v.material = .sheet
             v.isEmphasized = true
         }
 

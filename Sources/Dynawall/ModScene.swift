@@ -203,22 +203,73 @@ enum SceneImageCache {
     }
 }
 
-// MARK: - Glass (always the system pipeline: GlassBackground / GlassGlyphs -> NSVisualEffectView)
+// MARK: - Glass (Universal Glass Engine: system NSVisualEffectView or Liquid Metal)
 
-/// `true` follows the glass look the user chose for this mod in Settings (off = no glass);
-/// a style name ("frosted", "bright", "liquid") is the mod author's own look.
+/// Resolves a node's `glass` property.
+/// - `true`: follow the mod instance / user glass setting (off → no glass).
+/// - style name: frosted | bright | liquid | crystal | water | prismatic | smoked | iridescent.
+/// - object: GlassConfig fields, or API 5 material `{ type, preset, optics, surface, lighting }`.
 func sceneGlass(_ value: Any?, env: SceneEnv, corner: Double = 0) -> GlassConfig? {
     if env.capturing { return nil }
-    var g: GlassConfig
+    var g: GlassConfig?
     if let name = value as? String, let style = GlassStyle(rawValue: name), style != .off {
         g = GlassConfig.preset(style)
-    } else if let on = value as? Bool, on, let e = env.glass, e.isOn {
-        g = e
-    } else {
-        return nil
+    } else if let on = value as? Bool {
+        if on, let e = env.glass, e.isOn { g = e }
+    } else if let dict = value as? [String: Any] {
+        if let fromMat = glassConfig(fromMaterialDict: dict) {
+            g = fromMat
+        } else if let styleName = dict["style"] as? String, let st = GlassStyle(rawValue: styleName) {
+            var c = GlassConfig.preset(st)
+            if let v = dict["blur"] as? Double { c.blur = v }
+            if let v = dict["tint"] as? String { c.tint = v }
+            if let v = dict["tintOpacity"] as? Double { c.tintOpacity = v }
+            if let v = dict["corner"] as? Double { c.corner = v }
+            if let v = dict["border"] as? Double { c.border = v }
+            if let v = dict["highlight"] as? Double { c.highlight = v }
+            if let v = dict["glow"] as? Double { c.glow = v }
+            if let v = dict["panel"] as? Bool { c.panel = v }
+            g = c.isOn ? c : nil
+        }
     }
-    if corner > 0 { g.corner = corner }
-    return g
+    guard var cfg = g, cfg.isOn else { return nil }
+    if corner > 0 { cfg.corner = corner }
+    return cfg
+}
+
+/// API 5 material container → GlassConfig (shared by system + liquid backends).
+func glassConfig(fromMaterialDict dict: [String: Any]) -> GlassConfig? {
+    let material = dict["material"] as? [String: Any]
+    let root = material ?? dict
+    let type = ((root["type"] as? String) ?? (dict["type"] as? String))?.lowercased()
+    let presetName = (root["preset"] as? String) ?? (dict["preset"] as? String)
+    // Accept explicit liquidGlass / glass types, or any object that carries a known preset.
+    let known = presetName.flatMap { GlassStyle(rawValue: $0) }
+    guard type == "liquidglass" || type == "glass" || known != nil else { return nil }
+    var g = GlassConfig.preset(known ?? .liquid)
+    if let optics = root["optics"] as? [String: Any] {
+        if let r = optics["refraction"] as? Double {
+            g.blur = max(0.15, min(1, 1.0 - r * 0.4))
+        }
+        if let t = optics["thickness"] as? Double {
+            g.border = max(g.border, min(1, t))
+        }
+        if let f = optics["fresnel"] as? Double {
+            g.highlight = max(0, min(1, f))
+        }
+    }
+    if let surface = root["surface"] as? [String: Any] {
+        if let radius = surface["radius"] as? Double { g.corner = radius }
+        if let rough = surface["roughness"] as? Double {
+            g.blur = max(g.blur, min(1, rough))
+        }
+    }
+    if let lighting = root["lighting"] as? [String: Any] {
+        if let edge = lighting["edgeLight"] as? Double {
+            g.highlight = max(0, min(1, edge))
+        }
+    }
+    return g.isOn ? g : nil
 }
 
 // MARK: - Glow (Deep Glow, see DeepGlow.swift)
@@ -636,14 +687,20 @@ struct SceneStyle: ViewModifier {
 }
 
 /// A node's glass panel (the user's / author's glass look) or its plain `bg` colour.
+/// API 5: also accepts `material` / `type: "material"` containers via sceneGlass.
 struct SceneStyleBackground: View {
     let node: SceneNode
     let env: SceneEnv
     let radius: CGFloat
 
     var body: some View {
-        if let g = sceneGlass(node.p["glass"], env: env, corner: Double(radius)) {
-            GlassBackground(cfg: g)
+        // Prefer explicit glass; else material envelope on this node.
+        let glassValue: Any? = node.p["glass"]
+            ?? node.p["material"]
+            ?? (node.type == "material" ? node.p : nil)
+        if let g = sceneGlass(glassValue, env: env, corner: Double(radius)) {
+            // Unified path: Liquid when global/mod prefers it and engine is ready.
+            UnifiedGlassBackground(material: g, preference: .inherit)
         } else if let c = node.str("bg") {
             RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color(dyHex: c))
         }

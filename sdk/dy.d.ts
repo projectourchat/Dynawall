@@ -1,4 +1,5 @@
-// Dynawall mod API v4 — typings for editor autocomplete.
+// Dynawall mod API v5 — typings for editor autocomplete.
+// API 4: Deep Glow. API 5: advanced glass materials, dy.materials, glassRenderer.
 // Put this next to main.js and add:   // @ts-check   and   /// <reference path="dy.d.ts" />
 
 type DyGlowPreset = "soft" | "neon" | "cinematic" | "streak" | "dreamy";
@@ -19,14 +20,90 @@ interface DyGlow {
   /** "add" = soft additive (default), "screen" */ blend?: "add" | "screen";
 }
 
+type DyGlassStyle = "frosted" | "bright" | "liquid" | "crystal" | "water" | "prismatic" | "smoked" | "iridescent";
+type DyGlassRenderer = "inherit" | "system" | "liquid" | "none";
+
+/** Shared glass look (both system and Liquid Engine backends). */
+interface DyGlassConfig {
+  style?: DyGlassStyle | "off";
+  blur?: number;
+  tint?: string;
+  tintOpacity?: number;
+  corner?: number;
+  border?: number;
+  padding?: number;
+  highlight?: number;
+  glow?: number;
+  panel?: boolean;
+}
+
+/** API 5 material description (Liquid Engine optics; system backend maps to closest look). */
+interface DyMaterialOptics {
+  ior?: number;
+  refraction?: number;
+  dispersion?: number;
+  fresnel?: number;
+  thickness?: number;
+}
+interface DyMaterialSurface {
+  roughness?: number;
+  distortion?: number;
+  radius?: number;
+}
+interface DyMaterialLighting {
+  enabled?: boolean;
+  specular?: number;
+  caustics?: boolean;
+  edgeLight?: number;
+}
+interface DyMaterialAnimation {
+  enabled?: boolean;
+  speed?: number;
+  fluidIntensity?: number;
+}
+interface DyMaterial {
+  type?: "liquidGlass" | "glass";
+  preset?: DyGlassStyle;
+  optics?: DyMaterialOptics;
+  surface?: DyMaterialSurface;
+  lighting?: DyMaterialLighting;
+  animation?: DyMaterialAnimation;
+}
+
+/** Convenience overrides accepted by dy.materials.create() */
+interface DyMaterialCreateOptions extends DyMaterial {
+  preset?: DyGlassStyle;
+  ior?: number;
+  refraction?: number;
+  dispersion?: number;
+  fresnel?: number;
+  thickness?: number;
+  roughness?: number;
+  radius?: number;
+  fluidIntensity?: number;
+  speed?: number;
+  caustics?: boolean;
+}
+
+interface DyMaterials {
+  /** Known preset names */
+  presets(): DyGlassStyle[];
+  /** Build a material description object */
+  create(opts?: DyMaterialCreateOptions): DyMaterial;
+  /** Wrap children in a { type: "material", material, children } node */
+  container(opts: DyMaterialCreateOptions | undefined, children?: DyNode | DyNode[]): DyNode;
+}
+
 type DyColor = string; // "#RRGGBB", "#RRGGBBAA", "#RGB" or white/black/clear/red/green/blue/yellow/orange/pink/purple/gray
 
 interface DyStyle {
   w?: number; h?: number; fillW?: boolean; fillH?: boolean;
   pad?: number; padX?: number; padY?: number;
   bg?: DyColor; radius?: number;
-  /** system glass panel behind the node. true = the glass look the user set for this mod (Settings); or force "frosted" | "bright" | "liquid" */
-  glass?: boolean | "frosted" | "bright" | "liquid";
+  /** system / liquid glass panel behind the node. true = user mod setting; style name; or API 5 material object */
+  glass?: boolean | DyGlassStyle | DyGlassConfig | DyMaterial;
+  /** API 5: backend preference for this node/mod when supported */
+  glassRenderer?: DyGlassRenderer;
   /** Deep Glow around this node. true = the glow look the user / manifest chose for this mod; a preset name or an object is your own look. At most 4 glowing nodes per mod. */
   glow?: boolean | DyGlowPreset | DyGlow;
   opacity?: number; rotate?: number; scale?: number; x?: number; y?: number; blur?: number;
@@ -123,7 +200,8 @@ type DyEvent = "ready" | "tick" | "media" | "track" | "play" | "pause" | "seek" 
 type DyUnsub = () => void;
 
 interface Dy {
-  readonly apiVersion: number;
+  readonly /** 5 = materials / advanced glass; 4 = glow */
+  apiVersion: number;
   readonly modID: string;
   readonly permissions: string[];
   /** manifest option values (defaults applied) */ options: Record<string, any>;
@@ -150,6 +228,8 @@ interface Dy {
   filter(name: "media" | "position" | "lyric" | "lyrics", fn: (value: any, media: DyMedia | null) => any): DyUnsub;
   set(key: string, value: any): void;
   requestRender(): void;
+  /** API 5: liquid-glass material helpers (no raw GPU access) */
+  materials: DyMaterials;
   storage: { get<T = any>(key: string, fallback?: T): T; set(key: string, value: any): void; remove(key: string): void; all(): Record<string, any>; clear(): void };
   /** needs "network" */ http: { get(url: string, opts?: { headers?: Record<string, string> }): Promise<DyHttpResponse>; post(url: string, body: any, opts?: { headers?: Record<string, string> }): Promise<DyHttpResponse>; request(method: string, url: string, opts?: { headers?: Record<string, string>; body?: any }): Promise<DyHttpResponse> };
   /** needs "media.control" */ player: { toggle(): boolean; play(): boolean; pause(): boolean; next(): boolean; previous(): boolean; seek(seconds: number): boolean };

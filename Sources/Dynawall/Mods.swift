@@ -95,6 +95,8 @@ struct ModManifest: Codable {
     var options: [ModOption]?
     var fonts: [String]?          // font families the mod wants (the app offers to import missing ones)
     var glass: GlassConfig?       // optional default glass look, an object or just a style name
+    /// API 5: preferred renderer for this mod (inherit | system | liquid | none).
+    var glassRenderer: GlassRendererPreference? = nil
     var glow: ModGlow?            // optional default Deep Glow look for the whole mod: true, a preset name or an object (api 4)
     var rotation: ModRotation?    // optional default rotation / room for rotation
     // Scene mods (.dymod without Swift): "kind": "scene" draws scene.json and/or runs main.js. See docs/MOD_SDK.md.
@@ -102,7 +104,7 @@ struct ModManifest: Codable {
     var scene: String?            // scene file, default "scene.json"
     var script: String?           // JavaScript file, default "main.js"
     var tick: Double?             // updates per second (default 1; 0 = only when data changes; capped by Settings > Performance)
-    var api: Int?                 // runtime API level the mod was written for
+    var api: Int?                 // runtime API level (4 = glow, 5 = materials / glassRenderer)
     var homepage: String?
     var license: String?
 }
@@ -142,6 +144,8 @@ struct ModInstance: Codable, Identifiable, Equatable {
     var options: [String: Scalar] = [:]
     var fill: Bool? = nil
     var glass: GlassConfig? = nil
+    /// Per-mod renderer override. nil / .inherit = follow global Glass Rendering setting.
+    var glassRenderer: GlassRendererPreference? = nil
     var glow: ModGlow? = nil        // nil = use the manifest's default (Deep Glow)
     var rot: ModRotation? = nil     // nil = use the manifest's default
 }

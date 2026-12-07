@@ -239,6 +239,16 @@ struct ModInstanceEditor: View {
                 }
             }
             Group {
+                Picker("Glass renderer", selection: Binding(
+                    get: { inst.glassRenderer ?? .inherit },
+                    set: { inst.glassRenderer = $0 == .inherit ? nil : $0 }
+                )) {
+                    ForEach(GlassRendererPreference.allCases) { p in
+                        Text(p.title).tag(p)
+                    }
+                }
+                .help("Follow Global uses the renderer chosen in Settings → Performance → Glass Rendering.")
+
                 GlassControls(glass: $inst.glass, defaultPadding: 0)
                 if mod?.isScene == true {
                     GlowControls(glow: $inst.glow, base: mod?.manifest.glow)

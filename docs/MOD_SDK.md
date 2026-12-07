@@ -1,4 +1,4 @@
-# Dynawall Mod SDK (.dymod, API v4)
+# Dynawall Mod SDK (.dymod, API v5)
 
 A **.dymod** is a zip file. Anyone can make one with a text editor, no Swift and no Xcode:
 drop it on **Settings > Mods** (or double-click it in Finder) and it works.
@@ -29,7 +29,7 @@ No terminal? **Settings > Developer** can create (from a template), link and rel
 ```json
 {
   "id": "yourname.hello", "name": "Hello", "author": "you", "version": "1.0",
-  "kind": "scene", "api": 4,
+  "kind": "scene", "api": 5,
   "width": 380, "height": 130,
   "tick": 4,
   "permissions": ["audio"],
@@ -44,13 +44,14 @@ No terminal? **Settings > Developer** can create (from a template), link and rel
 | key | meaning |
 |---|---|
 | `kind` | must be `"scene"` |
-| `api` | minimum runtime level needed (current **4**; `glow` needs 4); older Dynawall refuses newer mods politely |
+| `api` | minimum runtime level (current **5**; `glow` needs **4**; materials / `glassRenderer` / advanced presets need **5**); older Dynawall refuses newer mods politely |
 | `width`/`height`, `fill` | default size; `fill: true` = whole screen |
 | `tick` | updates per second: `1` default (clocks), `4` timelines, `30` animation, `0` = only when data changes. Capped by Settings > Performance. Ticks stop automatically while the wallpaper is hidden |
 | `scene` / `script` | file names, default `scene.json` / `main.js` |
 | `options` | settings UI is generated for you. Types: `color number bool text choice font`; also `showIf`, `section` |
 | `permissions` | see below |
-| `glass` | default glass look (`frosted`, `bright`, `liquid`, or an object) |
+| `glass` | default glass look (`frosted`, `bright`, `liquid`, `crystal`, `water`, `prismatic`, `smoked`, `iridescent`, or an object) |
+| `glassRenderer` | API 5: `inherit` (default) · `system` · `liquid` · `none` — backend preference; user global disable always wins |
 | `glow` | default **Deep Glow** look for the whole mod: `true`, a preset name or an object (see **Glow** below) |
 
 ### Permissions
@@ -169,17 +170,61 @@ dy.apps.open("whatsapp");  dy.apps.hide("discord");       // permission "apps.co
 `dy.ports.media` (`setLocalOffset`, `override`), `dy.ports.lyrics` (`lineAt`, `parseLRC`, `provide`, `setOffset`, `clear`, `retry`, `registerProvider`), `dy.ports.bus`.
 Without `lyrics.write`, `provide()` only changes your own mod.
 
-## Glass
-Community mods use exactly the same frosted-glass pipeline as Dynawall's own widgets: a system backdrop view (`NSVisualEffectView`),
-so WindowServer does the downsampling and blur once, shared and cached, instead of every mod blurring on its own. Mods cannot
-draw their own glass; `blur` only softens a node (max 24) and is not a glass effect.
+## Glass (Universal Glass Engine)
+Dynawall has two glass backends that share one material model:
 
-* `"glass": true` on any node: glass panel behind it. `"glassText": true` on a `text` node: the **letters** are filled with glass
-  (bevel rims included; `color` is ignored).
-* `true` follows the glass look the **user** picked for the mod in Settings > Mods (style, tint, strength, corner…). If they set glass to Off, no glass is drawn.
-* A style name (`"frosted"`, `"bright"`, `"liquid"`) forces the author's look for that node.
-* Set `"glass": "liquid"` in manifest.json so a freshly added mod starts with glass on.
-* Budget: at most 12 glass nodes per mod (each is a real system view); extra ones draw plain. Prefer one panel over many.
+1. **System Frosted Glass** — `NSVisualEffectView` / WindowServer single-pass backdrop (default, works on every supported Mac).
+2. **Dynawall Liquid Engine** — custom Metal screen-space optics (refraction, Fresnel, dispersion, fluid, caustics). Selected in **Settings → Performance → Glass Rendering**. Falls back to system when Metal is unavailable.
+
+Mods inherit the **global** renderer by default. Per-mod override: manifest `glassRenderer` or Settings → Mods → *Glass renderer*.
+
+### Node / manifest `glass`
+* `"glass": true` on any node: panel behind it. `"glassText": true` on a `text` node: letters filled with glass.
+* `true` follows the glass look the **user** picked for the mod in Settings > Mods. If they set glass to Off, nothing is drawn.
+* Style names: `frosted` · `bright` · `liquid` · `crystal` · `water` · `prismatic` · `smoked` · `iridescent`.
+* Object form (shared fields): `{ "style", "blur", "tint", "tintOpacity", "corner", "border", "highlight", "glow", "panel" }`.
+* Budget: at most 12 glass nodes per mod; prefer one panel over many.
+
+### API 5 material containers
+A material description can be used as `glass` or as a `type: "material"` container:
+
+```json
+{
+  "type": "material",
+  "material": {
+    "type": "liquidGlass",
+    "preset": "crystal",
+    "optics": { "ior": 1.55, "refraction": 0.85, "dispersion": 0.12, "fresnel": 0.95, "thickness": 0.8 },
+    "surface": { "roughness": 0.08, "radius": 22 },
+    "lighting": { "specular": 0.9, "caustics": false, "edgeLight": 0.8 },
+    "animation": { "enabled": true, "speed": 0.4, "fluidIntensity": 0.2 }
+  },
+  "children": [
+    { "type": "text", "text": "DYNAWALL", "size": 24, "color": "#FFFFFF" }
+  ]
+}
+```
+
+Supported children: text, images, shapes, bars, progress, graphs, gauges, stacks, and other containers. The material applies to the container; children do not each need their own renderer.
+
+### JavaScript: `dy.materials` (API 5)
+```js
+// Build a material object
+const mat = dy.materials.create({ preset: "liquid", refraction: 0.7, dispersion: 0.15 });
+
+// Or wrap children
+return dy.materials.container(
+  { preset: "water", fluidIntensity: 0.4, caustics: true },
+  [
+    { type: "text", text: dy.fmt(dy.time, "HH:mm"), size: 42, color: "#fff" }
+  ]
+);
+```
+`dy.materials.presets()` lists known preset names. No raw Metal / GPU objects are exposed to scripts.
+
+### Compatibility
+* API 4 mods keep working unchanged (`glass: true` / `"liquid"` / objects without materials).
+* Advanced presets and Liquid optics require a Mac where the Liquid Engine initialised; otherwise system glass is used automatically.
 
 ## Glow (Deep Glow, api 4)
 Any node can glow, with one property, like `glass`. Dynawall renders a physically inspired HDR bloom on the GPU (Metal):

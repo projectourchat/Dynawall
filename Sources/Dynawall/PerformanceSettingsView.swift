@@ -5,10 +5,13 @@ import AppKit
 struct PerformanceSettingsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var optimizer = VideoOptimizer.shared
+    @ObservedObject private var glassManager = GlassRendererManager.shared
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                glassRenderingBox
+
                 GroupBox(label: Text("Video optimizer").font(.headline)) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Every video you pick is checked. If it is bigger or heavier than your screen needs, it is re-encoded once to your screen's resolution, at most 60 fps, with a matching bitrate, and cached. Efficient files are played as they are.")
@@ -49,8 +52,6 @@ struct PerformanceSettingsView: View {
                         Toggle("Glow follows fast motion (no trailing halo)", isOn: $store.perf.glowFollow)
                         Text("A GPU bloom some mods ask for. It only runs when the mod's picture changes, never while it is still. Off ignores every mod's glow.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Text("All native widgets, panels, and mods use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Animation rate below applies to particle / visualizer mods.")
-                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
 
@@ -72,13 +73,144 @@ struct PerformanceSettingsView: View {
                             Text("Every 15 seconds").tag(15.0)
                             Text("Every 60 seconds").tag(60.0)
                         }
-                        Text("All widgets, panels, and mods use hardware-accelerated macOS WindowServer glass (NSVisualEffectView). There is no snapshot overhead.")
-                            .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
                 }
             }.padding(20)
         }
         .onAppear { optimizer.refreshCache() }
+    }
+
+    // MARK: Glass Rendering
+
+    private var glassRenderingBox: some View {
+        GroupBox(label: Text("Glass Rendering").font(.headline)) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Enable glass globally", isOn: $store.glass.enabled)
+                    .help("When off, no glass is rendered for any mod or widget.")
+
+                if store.glass.enabled {
+                    Picker("Renderer", selection: $store.glass.renderer) {
+                        Text(GlassRendererType.system.title).tag(GlassRendererType.system)
+                        Text(GlassRendererType.liquid.title).tag(GlassRendererType.liquid)
+                        Text(GlassRendererType.automatic.title).tag(GlassRendererType.automatic)
+                    }
+                    .pickerStyle(SegmentedPickerStyle())
+
+                    // Honest status line
+                    glassStatusLine
+
+                    Picker("Quality", selection: $store.glass.quality) {
+                        ForEach(GlassQuality.allCases) { q in
+                            Text(q.title).tag(q)
+                        }
+                    }
+
+                    DisclosureGroup("Effects (Liquid Engine)") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Refraction", isOn: $store.glass.enableRefraction)
+                            Toggle("Dynamic lighting", isOn: $store.glass.enableDynamicLighting)
+                            Toggle("Chromatic dispersion", isOn: $store.glass.enableChromaticDispersion)
+                            Toggle("Fluid distortion", isOn: $store.glass.enableFluidDistortion)
+                            Toggle("Caustics", isOn: $store.glass.enableCaustics)
+                            Toggle("Edge highlights", isOn: $store.glass.enableEdgeHighlights)
+                            Text("These toggles apply only when the Liquid Engine is active. The system backend uses native macOS materials.")
+                                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.top, 4)
+                    }
+
+                    DisclosureGroup("Performance limits") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Adaptive quality", isOn: $store.glass.enableAdaptiveQuality)
+                            Toggle("Automatic fallback to system glass", isOn: $store.glass.enableAutomaticFallback)
+                            Toggle("Pause / reduce when wallpaper is hidden", isOn: $store.glass.pauseWhenHidden)
+                            HStack {
+                                Text("Max active surfaces")
+                                Spacer()
+                                Stepper("\(store.glass.maxActiveSurfaces)", value: $store.glass.maxActiveSurfaces, in: 1...16)
+                            }
+                            HStack {
+                                Text("Max render scale")
+                                Slider(value: $store.glass.maxRenderScale, in: 0.5...1.0, step: 0.05)
+                                Text(String(format: "%.0f%%", store.glass.maxRenderScale * 100))
+                                    .frame(width: 40, alignment: .trailing)
+                                    .foregroundColor(.secondary)
+                            }
+                            HStack {
+                                Text("GPU time budget")
+                                Slider(value: $store.glass.gpuTimeBudgetMs, in: 1...12, step: 0.5)
+                                Text(String(format: "%.1f ms", store.glass.gpuTimeBudgetMs))
+                                    .frame(width: 52, alignment: .trailing)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.top, 4)
+                    }
+
+                    HStack {
+                        Button("Reset glass settings") {
+                            store.glass = GlassSettings.default
+                        }
+                        Spacer()
+                    }
+                }
+            }.padding(6)
+        }
+    }
+
+    @ViewBuilder
+    private var glassStatusLine: some View {
+        let active = glassManager.activeType
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            if let reason = glassManager.lastFallbackReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !glassManager.liquidSupported {
+                Text("Liquid Engine is not available on this Mac (Metal init or shaders failed). System Frosted Glass is used instead.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if store.glass.renderer == .liquid || store.glass.renderer == .automatic {
+                if let caps = LiquidGlassEngine.shared?.capabilities {
+                    Text("Liquid Engine ready · \(caps.featureSetDescription) · up to \(caps.recommendedMaxSurfaces) surfaces")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private var statusColor: Color {
+        switch glassManager.activeType {
+        case .system: return .green
+        case .liquid: return .blue
+        case .none:   return .gray
+        case .automatic: return glassManager.liquidSupported ? .blue : .green
+        }
+    }
+
+    private var statusText: String {
+        switch glassManager.activeType {
+        case .system: return "Active: System Frosted Glass (NSVisualEffectView)"
+        case .liquid: return "Active: Dynawall Liquid Engine"
+        case .none:   return "Glass disabled"
+        case .automatic:
+            return glassManager.liquidSupported
+                ? "Active: Automatic → Liquid Engine"
+                : "Active: Automatic → System"
+        }
     }
 
     // MARK: cache

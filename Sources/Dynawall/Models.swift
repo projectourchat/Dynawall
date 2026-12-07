@@ -53,6 +53,8 @@ final class SettingsStore: ObservableObject {
     @Published var audioMode: String { didSet { save() } }
     @Published var audioApp: String { didSet { save() } }
     @Published var perf: PerfSettings { didSet { save() } }
+    /// Global glass renderer settings (system vs Liquid Engine, quality, feature toggles).
+    @Published var glass: GlassSettings { didSet { save() } }
 
     private struct Persisted: Codable {
         var back: String?
@@ -65,11 +67,12 @@ final class SettingsStore: ObservableObject {
         var keyAmount: Double?
         var perf: PerfSettings?
         var fronts: [ForegroundLayer]?
+        var glass: GlassSettings?
     }
     private let key = "settings.v1"
 
     private init() {
-        var b: URL?, fr: [ForegroundLayer] = [], w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", pf = PerfSettings()
+        var b: URL?, fr: [ForegroundLayer] = [], w: [WidgetItem] = [WidgetItem(kind: .clock)], m: [ModInstance] = [], am = "off", aa = "", pf = PerfSettings(), gl = GlassSettings()
         if let d = UserDefaults.standard.data(forKey: key),
            let p = try? JSONDecoder().decode(Persisted.self, from: d) {
             b = p.back.map { URL(fileURLWithPath: $0) }
@@ -87,6 +90,7 @@ final class SettingsStore: ObservableObject {
             am = p.audioMode ?? "off"
             aa = p.audioApp ?? ""
             pf = p.perf ?? PerfSettings()
+            gl = p.glass ?? GlassSettings()
         }
         backVideoURL = b
         fronts = Array(fr.prefix(SettingsStore.maxFronts))
@@ -95,6 +99,7 @@ final class SettingsStore: ObservableObject {
         audioMode = am
         audioApp = aa
         perf = pf
+        glass = gl
     }
 
     private var saveWork: DispatchWorkItem?
@@ -110,7 +115,7 @@ final class SettingsStore: ObservableObject {
     func saveNow() {
         saveWork?.cancel()
         saveWork = nil
-        let p = Persisted(back: backVideoURL?.path, front: nil, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: nil, keyAmount: nil, perf: perf, fronts: fronts)
+        let p = Persisted(back: backVideoURL?.path, front: nil, widgets: widgets, mods: mods, audioMode: audioMode, audioApp: audioApp, frontKey: nil, keyAmount: nil, perf: perf, fronts: fronts, glass: glass)
         if let d = try? JSONEncoder().encode(p) { UserDefaults.standard.set(d, forKey: key) }
     }
 }
