@@ -38,7 +38,7 @@ struct ModLayerView: View {
 
         ZStack {
             if let p = panel {
-                GlassBackground(cfg: p)
+                GlassBackground(cfg: p, preference: inst.glassRenderer ?? library.mod(inst.modID)?.manifest.glassRenderer ?? .inherit)
                     .frame(width: w, height: h)
             }
             nativeContent(inst, CGSize(width: max(1, w - 2 * pad), height: max(1, h - 2 * pad)))
@@ -100,8 +100,9 @@ struct ModLayerView: View {
             // .dymod scene mod: JSON scene + JavaScript, drawn natively (see ScriptedModHost / ModScene)
             ScriptedModView(mod: mod, instanceID: inst.id, size: size,
                             options: Dictionary(uniqueKeysWithValues: inst.options.map { ($0.key, $0.value.any) }),
-                            glass: inst.glass,
-                            glow: inst.glow ?? mod.manifest.glow)
+                            glass: inst.glass ?? mod.manifest.glass,
+                            glow: inst.glow ?? mod.manifest.glow,
+                            glassRendererPreference: inst.glassRenderer ?? mod.manifest.glassRenderer ?? .inherit)
                 .id(inst.id.uuidString + "-" + String(mod.stamp))
         } else {
             Text(library.mod(inst.modID) == nil ? "Missing mod: " + inst.modID : "Old HTML mod (not supported): " + inst.modID)

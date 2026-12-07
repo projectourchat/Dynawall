@@ -45,11 +45,24 @@ struct GlassConfig: Codable, Equatable {
     var highlight = 0.7       // liquid: bright light rim
     var glow = 0.5            // liquid: soft light halo around the letters
     var panel = false         // also draw a glass box behind (off by default)
+    // API 5 optical overrides. nil means use the selected preset defaults.
+    var opticalIOR: Double? = nil
+    var opticalThickness: Double? = nil
+    var opticalRefraction: Double? = nil
+    var opticalFresnel: Double? = nil
+    var opticalDispersion: Double? = nil
+    var opticalRoughness: Double? = nil
+    var opticalFluidIntensity: Double? = nil
+    var opticalFluidSpeed: Double? = nil
+    var opticalCaustics: Double? = nil
+    var opticalEdgeLight: Double? = nil
 
     var isOn: Bool { style != .off }
 
     enum CodingKeys: String, CodingKey {
         case style, blur, tint, tintOpacity, corner, border, padding, highlight, glow, panel
+        case opticalIOR, opticalThickness, opticalRefraction, opticalFresnel, opticalDispersion
+        case opticalRoughness, opticalFluidIntensity, opticalFluidSpeed, opticalCaustics, opticalEdgeLight
     }
 
     init() {}
@@ -79,6 +92,16 @@ struct GlassConfig: Codable, Equatable {
         g.highlight    = (try? c.decode(Double.self, forKey: .highlight))    ?? g.highlight
         g.glow         = (try? c.decode(Double.self, forKey: .glow))         ?? g.glow
         g.panel        = (try? c.decode(Bool.self,   forKey: .panel))        ?? g.panel
+        g.opticalIOR = try? c.decode(Double.self, forKey: .opticalIOR)
+        g.opticalThickness = try? c.decode(Double.self, forKey: .opticalThickness)
+        g.opticalRefraction = try? c.decode(Double.self, forKey: .opticalRefraction)
+        g.opticalFresnel = try? c.decode(Double.self, forKey: .opticalFresnel)
+        g.opticalDispersion = try? c.decode(Double.self, forKey: .opticalDispersion)
+        g.opticalRoughness = try? c.decode(Double.self, forKey: .opticalRoughness)
+        g.opticalFluidIntensity = try? c.decode(Double.self, forKey: .opticalFluidIntensity)
+        g.opticalFluidSpeed = try? c.decode(Double.self, forKey: .opticalFluidSpeed)
+        g.opticalCaustics = try? c.decode(Double.self, forKey: .opticalCaustics)
+        g.opticalEdgeLight = try? c.decode(Double.self, forKey: .opticalEdgeLight)
         self = g
     }
 
@@ -125,6 +148,8 @@ struct GlassGlyphs: View {
     let text: String
     let font: Font
     var edgeWidth: CGFloat = 1
+    var preference: GlassRendererPreference = .inherit
+    @ObservedObject private var settingsStore = SettingsStore.shared
 
     private func label() -> Text { Text(text).font(font) }
 
@@ -139,6 +164,9 @@ struct GlassGlyphs: View {
     }
 
     var body: some View {
+        if !settingsStore.glass.enabled || settingsStore.glass.renderer == .none || preference == .none {
+            label().foregroundColor(Color.white)
+        } else {
         let dark   = cfg.style == .frosted || cfg.style == .smoked
         let liquid = cfg.style == .liquid || cfg.style.isAdvancedMaterial
         ZStack {
@@ -171,13 +199,14 @@ struct GlassGlyphs: View {
             rim(Color.black.opacity(0.28 * cfg.border),
                 dx: -edgeWidth, dy: -edgeWidth)
         }
+        }
     }
 }
 
 // MARK: - Panel glass (optional rounded glass box behind content)
 
 /// Optional glass box (only when “Also show a glass panel” is on).
-struct GlassBackground: View {
+struct SystemGlassBackground: View {
     let cfg: GlassConfig
 
     var body: some View {
@@ -295,6 +324,16 @@ struct GlassControls: View {
     }
 }
 
+// MARK: - Shared glass panel entry point
+
+/// All legacy panel call sites route through the universal renderer. Keeping this
+/// wrapper preserves source compatibility for built-in and third-party app code.
+struct GlassBackground: View {
+    let cfg: GlassConfig
+    var preference: GlassRendererPreference = .inherit
+    var body: some View { UnifiedGlassBackground(material: cfg, preference: preference) }
+}
+
 // MARK: - Unified glass panel (system or liquid)
 
 /// Chooses System Frosted or Liquid Engine based on the central resolver.
@@ -303,16 +342,23 @@ struct GlassControls: View {
 struct UnifiedGlassBackground: View {
     let material: GlassConfig
     var preference: GlassRendererPreference = .inherit
+    @ObservedObject private var rendererManager = GlassRendererManager.shared
+    @ObservedObject private var settingsStore = SettingsStore.shared
     @State private var surfaceID = UUID()
 
     var body: some View {
-        let resolved = GlassRendererManager.shared.resolve(material: material, preference: preference)
+        let resolved = rendererManager.resolve(material: material, preference: preference)
         Group {
-            if let cfg = resolved, cfg.renderer == .liquid, LiquidGlassEngine.shared != nil {
+            if !settingsStore.glass.enabled || settingsStore.glass.renderer == .none || preference == .none || !material.isOn {
+                Color.clear
+            } else if let cfg = resolved, cfg.renderer == .liquid, LiquidGlassEngine.shared != nil {
                 LiquidGlassView(configuration: cfg, surfaceID: surfaceID)
                     .clipShape(RoundedRectangle(cornerRadius: CGFloat(material.corner), style: .continuous))
+            } else if let cfg = resolved, cfg.renderer == .system {
+                SystemGlassBackground(cfg: cfg.material)
             } else {
-                GlassBackground(cfg: material)
+                // Explicitly unavailable/disabled configurations must not silently become native glass.
+                Color.clear
             }
         }
     }

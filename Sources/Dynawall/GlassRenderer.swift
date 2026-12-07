@@ -1,7 +1,6 @@
 // Dynawall · by Neoblizz7x
 // Universal Glass Rendering Engine – shared abstraction, manager, and system backend.
-// Stage 2: protocol + manager + system path centralization + global settings + inheritance.
-// The Liquid Engine (Metal) is prepared as a stub that falls back to system until Stage 3+.
+// Shared renderer abstraction, settings, preference resolution, and native / Metal backends.
 
 import Foundation
 import SwiftUI
@@ -16,7 +15,7 @@ enum GlassRendererType: String, Codable, CaseIterable, Identifiable {
     case system     // NSVisualEffectView / WindowServer
     case liquid     // Dynawall Liquid Engine (Metal)
     case none       // glass disabled
-    case automatic  // capability-based selection (currently always system until Liquid is ready)
+    case automatic  // capability-based selection with configured fallback
 
     var id: String { rawValue }
 
@@ -174,9 +173,13 @@ struct GlassConfiguration: Equatable {
                 ? GlassRendererManager.shared.bestAvailable(preferring: .liquid)
                 : .liquid
         case .inherit:
-            chosen = global.renderer == .automatic
-                ? GlassRendererManager.shared.bestAvailable(preferring: .system)
-                : global.renderer
+            if global.renderer == .automatic {
+                chosen = GlassRendererManager.shared.bestAvailable(preferring: .automatic)
+            } else if global.renderer == .liquid && global.enableAutomaticFallback {
+                chosen = GlassRendererManager.shared.bestAvailable(preferring: .liquid)
+            } else {
+                chosen = global.renderer
+            }
         }
 
         if chosen == .none { return nil }

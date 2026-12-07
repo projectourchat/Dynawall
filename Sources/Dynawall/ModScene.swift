@@ -171,6 +171,7 @@ struct SceneEnv {
     var stamp: Double
     /// The glow look of this mod instance (user setting, else manifest default). `"glow": true` on a node follows it.
     var glow: ModGlow? = nil
+    var glassRendererPreference: GlassRendererPreference = .inherit
     /// true while a node is rasterised as the source of a glow: no glass (AppKit views cannot be captured) and no glow.
     var capturing = false
 
@@ -210,7 +211,7 @@ enum SceneImageCache {
 /// - style name: frosted | bright | liquid | crystal | water | prismatic | smoked | iridescent.
 /// - object: GlassConfig fields, or API 5 material `{ type, preset, optics, surface, lighting }`.
 func sceneGlass(_ value: Any?, env: SceneEnv, corner: Double = 0) -> GlassConfig? {
-    if env.capturing { return nil }
+    if env.capturing || !SettingsStore.shared.glass.enabled || SettingsStore.shared.glass.renderer == .none || env.glassRendererPreference == .none { return nil }
     var g: GlassConfig?
     if let name = value as? String, let style = GlassStyle(rawValue: name), style != .off {
         g = GlassConfig.preset(style)
@@ -243,32 +244,41 @@ func glassConfig(fromMaterialDict dict: [String: Any]) -> GlassConfig? {
     let root = material ?? dict
     let type = ((root["type"] as? String) ?? (dict["type"] as? String))?.lowercased()
     let presetName = (root["preset"] as? String) ?? (dict["preset"] as? String)
-    // Accept explicit liquidGlass / glass types, or any object that carries a known preset.
     let known = presetName.flatMap { GlassStyle(rawValue: $0) }
     guard type == "liquidglass" || type == "glass" || known != nil else { return nil }
     var g = GlassConfig.preset(known ?? .liquid)
-    if let optics = root["optics"] as? [String: Any] {
-        if let r = optics["refraction"] as? Double {
-            g.blur = max(0.15, min(1, 1.0 - r * 0.4))
-        }
-        if let t = optics["thickness"] as? Double {
-            g.border = max(g.border, min(1, t))
-        }
-        if let f = optics["fresnel"] as? Double {
-            g.highlight = max(0, min(1, f))
-        }
+    func number(_ object: [String: Any], _ key: String) -> Double? {
+        guard let n = object[key] as? NSNumber else { return nil }
+        let v = n.doubleValue
+        return v.isFinite ? v : nil
     }
-    if let surface = root["surface"] as? [String: Any] {
-        if let radius = surface["radius"] as? Double { g.corner = radius }
-        if let rough = surface["roughness"] as? Double {
-            g.blur = max(g.blur, min(1, rough))
-        }
+    func bounded(_ value: Double?, _ range: ClosedRange<Double>) -> Double? {
+        value.map { min(range.upperBound, max(range.lowerBound, $0)) }
     }
-    if let lighting = root["lighting"] as? [String: Any] {
-        if let edge = lighting["edgeLight"] as? Double {
-            g.highlight = max(0, min(1, edge))
-        }
+    let optics = root["optics"] as? [String: Any] ?? [:]
+    let surface = root["surface"] as? [String: Any] ?? [:]
+    let lighting = root["lighting"] as? [String: Any] ?? [:]
+    g.opticalIOR = bounded(number(optics, "ior"), 1.0...2.5)
+    g.opticalThickness = bounded(number(optics, "thickness"), 0.0...2.0)
+    g.opticalRefraction = bounded(number(optics, "refraction"), 0.0...1.0)
+    g.opticalFresnel = bounded(number(optics, "fresnel"), 0.0...1.0)
+    g.opticalDispersion = bounded(number(optics, "dispersion"), 0.0...1.0)
+    g.opticalRoughness = bounded(number(surface, "roughness"), 0.0...1.0)
+    let animation = root["animation"] as? [String: Any] ?? [:]
+    let animationEnabled = animation["enabled"] as? Bool ?? true
+    g.opticalFluidIntensity = animationEnabled
+        ? bounded(number(animation, "fluidIntensity"), 0.0...1.0) : 0
+    g.opticalFluidSpeed = bounded(number(animation, "fluidSpeed") ?? number(animation, "speed"), 0.0...4.0)
+    if let caustics = lighting["caustics"] as? Bool {
+        g.opticalCaustics = caustics ? 0.25 : 0
+    } else {
+        g.opticalCaustics = bounded(number(lighting, "caustics"), 0.0...1.0)
     }
+    g.opticalEdgeLight = bounded(number(lighting, "edgeLight"), 0.0...1.0)
+    if let radius = number(surface, "radius") { g.corner = min(100, max(0, radius)) }
+    if let border = number(surface, "border") { g.border = min(1, max(0, border)) }
+    if let tint = root["tint"] as? String { g.tint = tint }
+    if let opacity = number(root, "tintOpacity") { g.tintOpacity = min(1, max(0, opacity)) }
     return g.isOn ? g : nil
 }
 
@@ -426,13 +436,14 @@ private func sceneFont(_ n: SceneNode) -> Font {
 struct SceneText: View {
     let node: SceneNode
     let env: SceneEnv
+    @ObservedObject private var settingsStore = SettingsStore.shared
 
     var body: some View {
         let align: TextAlignment = node.str("textAlign") == "leading" ? .leading
             : node.str("textAlign") == "trailing" ? .trailing : .center
         if let g = sceneGlass(node.p["glassText"], env: env) {
             // letters filled with system frosted glass; `color` is ignored, the glass is the fill
-            GlassGlyphs(cfg: g, text: node.str("text") ?? "", font: sceneFont(node))
+            GlassGlyphs(cfg: g, text: node.str("text") ?? "", font: sceneFont(node), preference: env.glassRendererPreference)
                 .multilineTextAlignment(align)
                 .lineLimit(node.num("lines").map { Int($0) })
         } else {
@@ -692,6 +703,7 @@ struct SceneStyleBackground: View {
     let node: SceneNode
     let env: SceneEnv
     let radius: CGFloat
+    @ObservedObject private var settingsStore = SettingsStore.shared
 
     var body: some View {
         // Prefer explicit glass; else material envelope on this node.
@@ -700,7 +712,7 @@ struct SceneStyleBackground: View {
             ?? (node.type == "material" ? node.p : nil)
         if let g = sceneGlass(glassValue, env: env, corner: Double(radius)) {
             // Unified path: Liquid when global/mod prefers it and engine is ready.
-            UnifiedGlassBackground(material: g, preference: .inherit)
+            UnifiedGlassBackground(material: g, preference: env.glassRendererPreference)
         } else if let c = node.str("bg") {
             RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color(dyHex: c))
         }
@@ -727,14 +739,16 @@ struct ScriptedModView: View {
     let options: [String: Any]
     let glass: GlassConfig?
     let glow: ModGlow?
+    let glassRendererPreference: GlassRendererPreference
     @StateObject private var host: ScriptedModHost
 
-    init(mod: InstalledMod, instanceID: UUID, size: CGSize, options: [String: Any], glass: GlassConfig?, glow: ModGlow? = nil) {
+    init(mod: InstalledMod, instanceID: UUID, size: CGSize, options: [String: Any], glass: GlassConfig?, glow: ModGlow? = nil, glassRendererPreference: GlassRendererPreference = .inherit) {
         self.mod = mod
         self.size = size
         self.options = options
         self.glass = glass
         self.glow = glow
+        self.glassRendererPreference = glassRendererPreference
         _host = StateObject(wrappedValue: ScriptedModHost(mod: mod, instanceID: instanceID))
     }
 
@@ -747,7 +761,7 @@ struct ScriptedModView: View {
         ZStack {
             if let root = host.root {
                 SceneNodeView(node: root.applyingInstanceGlow(glow),
-                              env: SceneEnv(glass: glass, dir: mod.dir, stamp: mod.stamp, glow: glow))
+                              env: SceneEnv(glass: glass, dir: mod.dir, stamp: mod.stamp, glow: glow, glassRendererPreference: glassRendererPreference))
             } else if let failure = host.failure {
                 Text(failure)
                     .font(.system(size: 11, design: .monospaced))

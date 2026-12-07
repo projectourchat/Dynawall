@@ -519,9 +519,8 @@ final class LiquidBackdropManager {
         return frameID
     }
 
-    /// Obtain a backdrop texture of the requested pixel size.
-    /// Stage 3: returns a cached or solid texture. Real layer sampling is wired
-    /// when a capture source is registered (see `updateFromView`).
+    /// Obtain the latest captured backdrop texture at the requested pixel size.
+    /// If no capture is available, create a deterministic fallback texture.
     func backdropTexture(width: Int, height: Int, commandBuffer: MTLCommandBuffer?) -> MTLTexture? {
         let w = max(1, width)
         let h = max(1, height)
@@ -551,6 +550,30 @@ final class LiquidBackdropManager {
     /// with the requesting glass surface temporarily hidden). Called infrequently;
     /// results are cached until the next explicit update or size change.
     func updateFromView(_ view: NSView, scale: CGFloat, commandBuffer: MTLCommandBuffer?) {
+        updateFromView(view, rect: view.bounds, scale: scale)
+    }
+
+    /// Capture a cropped region of a parent view. The caller is responsible for
+    /// temporarily hiding the requesting glass view to prevent self-capture.
+    func updateFromView(_ view: NSView, rect: CGRect, scale: CGFloat) {
+        let bounds = rect.intersection(view.bounds)
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let w = max(1, Int(ceil(bounds.width * scale)))
+        let h = max(1, Int(ceil(bounds.height * scale)))
+
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        view.cacheDisplay(in: bounds, to: rep)
+        guard let cg = rep.cgImage, let tex = makeTexture(from: cg, width: w, height: h) else { return }
+        lock.lock()
+        if let old = cached { pool.recycle(old) }
+        cached = tex
+        cachedSize = CGSize(width: w, height: h)
+        frameID &+= 1
+        lock.unlock()
+    }
+
+    /* legacy implementation retained below for source compatibility
+    private func legacyUpdateFromView(_ view: NSView, scale: CGFloat, commandBuffer: MTLCommandBuffer?) {
         let bounds = view.bounds
         guard bounds.width > 1, bounds.height > 1 else { return }
         let w = max(1, Int(ceil(bounds.width * scale)))
@@ -569,6 +592,7 @@ final class LiquidBackdropManager {
         cachedSize = CGSize(width: w, height: h)
         lock.unlock()
     }
+    */
 
     /// Update the solid fallback colour (e.g. from average wallpaper tone).
     func setFallbackColor(_ color: SIMD4<Float>) {
@@ -718,13 +742,17 @@ final class LiquidGlassEngine {
             return nil
         }
         caps.hasMetal = true
-        caps.maxTextureSize = dev.maxBufferLength > 0 ? 16384 : 4096
-        caps.isAppleSilicon = !dev.isLowPower && dev.hasUnifiedMemory
-        caps.supportsBGRA8Unorm = true
+        // Probe the formats actually used by this renderer instead of inferring
+        // texture dimensions from maxBufferLength or assuming format support.
+        caps.maxTextureSize = 4096 // conservative app-level cap; Metal exposes no portable max-2D query here
         #if arch(arm64)
         caps.isAppleSilicon = true
+        #else
+        caps.isAppleSilicon = false
         #endif
-
+        let bgraProbe = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+        bgraProbe.usage = [.shaderRead, .renderTarget]
+        caps.supportsBGRA8Unorm = dev.makeTexture(descriptor: bgraProbe) != nil
         let probe = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 64, height: 64, mipmapped: false)
         probe.usage = [.shaderRead, .renderTarget]
         caps.supportsRGBA16Float = dev.makeTexture(descriptor: probe) != nil
@@ -833,8 +861,9 @@ final class LiquidGlassEngine {
                 configuration: GlassConfiguration,
                 environment: GlassRenderEnvironment) -> MTLTexture? {
         let scale = max(1, environment.scale)
-        let w = max(1, Int(ceil(environment.size.width * scale * CGFloat(configuration.settings.maxRenderScale))))
-        let h = max(1, Int(ceil(environment.size.height * scale * CGFloat(configuration.settings.maxRenderScale))))
+        let renderScale = CGFloat(min(1.0, max(0.25, configuration.settings.maxRenderScale)))
+        let w = max(1, Int(ceil(environment.size.width * scale * renderScale)))
+        let h = max(1, Int(ceil(environment.size.height * scale * renderScale)))
 
         surface.ensureSize(width: w, height: h, pool: pool)
         guard let mask = surface.mask, let output = surface.output else { return nil }
@@ -846,7 +875,7 @@ final class LiquidGlassEngine {
         u.surfaceSize = SIMD2<Float>(Float(w), Float(h))
         u.invSurfaceSize = SIMD2<Float>(1 / Float(w), 1 / Float(h))
         u.cornerRadius = Float(mat.corner) * Float(scale)
-        u.blurStrength = Float(mat.blur)
+        u.blurStrength = min(Float(mat.blur), Float(min(48.0, max(0.0, settings.maxBlurRadius)) / 48.0))
         u.borderStrength = Float(mat.border)
         u.highlightStrength = Float(mat.highlight)
         u.time = Float(CACurrentMediaTime() - startTime)
@@ -893,6 +922,18 @@ final class LiquidGlassEngine {
             u.refractionStrength = 0.3; u.fresnelStrength = 0.5; u.specularStrength = 0.4
         }
 
+        // API 5 material overrides. Values are validated again at the renderer boundary.
+        if let v = mat.opticalIOR, v.isFinite { u.ior = Float(min(2.5, max(1.0, v))) }
+        if let v = mat.opticalThickness, v.isFinite { u.thickness = Float(min(2.0, max(0.0, v))) }
+        if let v = mat.opticalRefraction, v.isFinite { u.refractionStrength = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalFresnel, v.isFinite { u.fresnelStrength = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalDispersion, v.isFinite { u.dispersionStrength = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalRoughness, v.isFinite { u.roughness = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalFluidIntensity, v.isFinite { u.fluidIntensity = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalFluidSpeed, v.isFinite { u.fluidSpeed = Float(min(4.0, max(0.0, v))) }
+        if let v = mat.opticalCaustics, v.isFinite { u.causticsStrength = Float(min(1.0, max(0.0, v))) }
+        if let v = mat.opticalEdgeLight, v.isFinite { u.highlightStrength = Float(min(1.0, max(0.0, v))) }
+
         // Quality scaling
         switch configuration.quality {
         case .performance:
@@ -925,18 +966,18 @@ final class LiquidGlassEngine {
         if settings.enableEdgeHighlights { flags |= 4 }
         if mat.tintOpacity > 0.02 { flags |= 8 }
         // Advanced (Stage 5): honour global toggles; presets seed the strengths above
-        if settings.enableChromaticDispersion && u.dispersionStrength > 0.001 { flags |= 16 }
-        if settings.enableFluidDistortion && u.fluidIntensity > 0.001 { flags |= 32 }
-        if settings.enableCaustics && u.causticsStrength > 0.001 { flags |= 64 }
+        if (settings.enableChromaticDispersion || mat.opticalDispersion != nil) && u.dispersionStrength > 0.001 { flags |= 16 }
+        if (settings.enableFluidDistortion || mat.opticalFluidIntensity != nil) && u.fluidIntensity > 0.001 { flags |= 32 }
+        if (settings.enableCaustics || mat.opticalCaustics != nil) && u.causticsStrength > 0.001 { flags |= 64 }
         if u.iridescenceStrength > 0.001 { flags |= 128 }
         // If global dispersion/fluid/caustics on but preset left strength 0, give a gentle default
-        if settings.enableChromaticDispersion && u.dispersionStrength < 0.001 {
+        if settings.enableChromaticDispersion && mat.opticalDispersion == nil && u.dispersionStrength < 0.001 {
             u.dispersionStrength = 0.1; flags |= 16
         }
-        if settings.enableFluidDistortion && u.fluidIntensity < 0.001 {
+        if settings.enableFluidDistortion && mat.opticalFluidIntensity == nil && u.fluidIntensity < 0.001 {
             u.fluidIntensity = 0.2; flags |= 32
         }
-        if settings.enableCaustics && u.causticsStrength < 0.001 {
+        if settings.enableCaustics && mat.opticalCaustics == nil && u.causticsStrength < 0.001 {
             u.causticsStrength = 0.25; flags |= 64
         }
         u.flags = flags
@@ -1064,6 +1105,10 @@ final class LiquidGlassNSView: NSView {
     private var metalLayer: CAMetalLayer?
     private var displayLink: CVDisplayLink?
     private var surface: LiquidGlassSurface?
+    private var lastBackdropCapture: CFTimeInterval = 0
+    private var lastDrawTime: CFTimeInterval = 0
+    private let frameScheduleLock = NSLock()
+    private var frameScheduled = false
 
     init(surfaceID: UUID) {
         self.surfaceID = surfaceID
@@ -1123,12 +1168,25 @@ final class LiquidGlassNSView: NSView {
         guard let link = link else { return }
         displayLink = link
         let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, user in
-            let view = Unmanaged<LiquidGlassNSView>.fromOpaque(user!).takeUnretainedValue()
-            DispatchQueue.main.async { view.drawFrame() }
+            guard let user else { return kCVReturnSuccess }
+            let view = Unmanaged<LiquidGlassNSView>.fromOpaque(user).takeUnretainedValue()
+            view.scheduleDrawFrame()
             return kCVReturnSuccess
         }
         CVDisplayLinkSetOutputCallback(link, callback, Unmanaged.passUnretained(self).toOpaque())
         CVDisplayLinkStart(link)
+    }
+
+    private func scheduleDrawFrame() {
+        frameScheduleLock.lock()
+        guard !frameScheduled else { frameScheduleLock.unlock(); return }
+        frameScheduled = true
+        frameScheduleLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.frameScheduleLock.lock(); self.frameScheduled = false; self.frameScheduleLock.unlock()
+            self.drawFrame()
+        }
     }
 
     private func stopDisplayLink() {
@@ -1142,10 +1200,35 @@ final class LiquidGlassNSView: NSView {
         guard let engine = LiquidGlassEngine.shared,
               let ml = metalLayer,
               let config = configuration,
-              let surface = surface,
-              let drawable = ml.nextDrawable() else { return }
+              let surface = surface else { return }
 
+        let now = CACurrentMediaTime()
+        guard !(config.settings.pauseWhenHidden && (window == nil || isHidden)) else { return }
+        let maxRate = max(1, min(120, config.settings.maxAnimationRate))
+        guard now - lastDrawTime >= 1.0 / maxRate else { return }
+        lastDrawTime = now
         let scale = ml.contentsScale
+        let renderScale = CGFloat(min(1.0, max(0.25, config.settings.maxRenderScale)))
+        // CAMetalLayer drawable is deliberately matched to the engine's internal
+        // render size; CoreAnimation scales it to the view bounds on composition.
+        ml.drawableSize = CGSize(
+            width: max(1, ceil(bounds.width * scale * renderScale)),
+            height: max(1, ceil(bounds.height * scale * renderScale))
+        )
+        guard let drawable = ml.nextDrawable() else { return }
+
+        // Capture the actual window content behind this surface. Hide only this
+        // requesting NSView during capture to prevent the surface capturing itself.
+        if let root = window?.contentView, CACurrentMediaTime() - lastBackdropCapture >= 0.12 {
+            let rect = convert(bounds, to: root).intersection(root.bounds)
+            if rect.width > 1, rect.height > 1 {
+                let wasHidden = isHidden
+                isHidden = true
+                engine.backdrop.updateFromView(root, rect: rect, scale: scale)
+                isHidden = wasHidden
+                lastBackdropCapture = CACurrentMediaTime()
+            }
+        }
         let env = GlassRenderEnvironment(
             size: bounds.size,
             scale: scale,
@@ -1157,9 +1240,11 @@ final class LiquidGlassNSView: NSView {
         guard let out = engine.render(surface: surface, configuration: config, environment: env),
               let cb = engine.commandQueue.makeCommandBuffer() else { return }
 
-        // Stage 3: blit when sizes match. Stage 4 can replace with a proper textured full-screen pass.
-        if out.width == drawable.texture.width, out.height == drawable.texture.height,
-           let blit = cb.makeBlitCommandEncoder() {
+        // Drawable size is set to the internal output dimensions above. If the
+        // platform returns a stale drawable during a resize, skip this frame
+        // rather than presenting an uninitialised/blank texture.
+        guard out.width == drawable.texture.width, out.height == drawable.texture.height else { return }
+        if let blit = cb.makeBlitCommandEncoder() {
             blit.copy(from: out, sourceSlice: 0, sourceLevel: 0,
                       sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
                       sourceSize: MTLSize(width: out.width, height: out.height, depth: 1),

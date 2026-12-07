@@ -12,6 +12,7 @@ Claims about GPU timing, Intel HD 4000, or visual correctness on Sonoma require 
 node sdk/tests/runtime.test.js      # API runtime / prelude
 node sdk/tests/templates.test.js    # template scene smoke
 node sdk/tests/glass_api5.test.js   # API 5 materials, schema, legacy glass
+node sdk/tests/glass_integration.test.js # Swift-side integration wiring guards
 ```
 
 ### Results (this session)
@@ -21,6 +22,7 @@ node sdk/tests/glass_api5.test.js   # API 5 materials, schema, legacy glass
 | `runtime.test.js` | Passed |
 | `templates.test.js` | Passed |
 | `glass_api5.test.js` | Passed |
+| `glass_integration.test.js` | Passed |
 
 Coverage includes: `dy.apiVersion === 5`, all material presets, `dy.materials.create` / `container`, schema `glass` + `glassRenderer`, API 4 `glass: true` and style strings.
 
@@ -76,22 +78,27 @@ Coverage includes: `dy.apiVersion === 5`, all material presets, `dy.materials.cr
 | Intel HD Graphics 4000 / Metal 2 / Sonoma | Not tested — **required** before claiming compatibility |
 | No Metal / shader compile failure | Code path: LiquidEngine.shared == nil → system only |
 
-## Optimization checklist (implemented)
+## Optimization work present
 
 - Shared Metal device / pipelines / texture pool across surfaces
 - Blur pyramid reused; separable H/V blur
 - Feature flags skip disabled passes (dispersion / fluid / caustics)
 - Quality modes scale refraction / blur; Performance disables caustics
+- Display-link callbacks are coalesced to avoid an unbounded main-queue backlog
+- Hidden views can pause rendering; animation rate and render scale are capped
 - Runtime shader compile (no Metal toolchain at `swift build` time)
-- Automatic fallback to system glass
+- Automatic fallback to system glass where enabled
+
+This is not a complete adaptive GPU-time controller; see `REPAIR_NOTES.md`.
 
 ## Known limitations
 
-1. Backdrop capture is best-effort (`bitmapImageRep` / solid fallback); full multi-layer Dynawall sampling may need further integration on Mac.
-2. Liquid composite is screen-space approximation, not path-traced glass.
-3. Caustics are a stable analytic pattern, not a photon simulation.
-4. Material optics map into `GlassConfig` fields for the system backend; full optical parameters apply only on Liquid.
-5. Physical device validation (especially Intel HD 4000) is still outstanding.
+1. Backdrop capture uses a cropped `bitmapImageRep` snapshot of the containing window. It is not a true per-z-layer Dynawall compositor capture; overlapping surfaces and transparent foreground layers need Mac validation.
+2. The backdrop manager currently shares one captured texture between surfaces, so fully correct simultaneous multi-surface backdrop ownership remains unfinished.
+3. Glass text/glyphs still use the native glyph-mask path; custom Metal glyph refraction is not implemented.
+4. Adaptive GPU-time quality control, strict active-surface limits, and GPU-time-budget enforcement remain unfinished.
+5. Liquid composite is a screen-space approximation, not path-traced glass. Caustics are an approximation, not a photon simulation.
+6. Physical device validation (especially Intel HD 4000) is still outstanding.
 
 ## Build (Mac)
 

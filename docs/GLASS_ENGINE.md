@@ -4,17 +4,9 @@
 
 One shared glass system for every mod: **System Frosted Glass** (native) and **Dynawall Liquid Engine** (Metal), with global settings, per-mod overrides, and safe fallback.
 
-## Stages delivered
+## Implementation status
 
-| Stage | Focus | Key artifacts |
-|-------|--------|----------------|
-| 1 | Inspection | Existing NSVisualEffectView glass + Deep Glow Metal patterns |
-| 2 | Abstraction | `GlassRenderer.swift`, `GlassSettings`, manager, Settings UI, per-mod `glassRenderer` |
-| 3 | Liquid foundation | `LiquidGlassEngine.swift` — device, pool, backdrop, mask, composite, CAMetalLayer view |
-| 4 | Core optics | Normals, refraction, Fresnel, GGX, roughness, blur pyramid, Beer–Lambert |
-| 5 | Advanced | Dispersion, fluid, caustics, iridescence, presets (crystal/water/prismatic/smoked/iridescent) |
-| 6 | SDK API 5 | Schema, `dy.materials`, dy.d.ts, material containers, MOD_SDK.md |
-| 8 | Testing | `glass_api5.test.js`, TESTING.md, regression of API 4 glass strings |
+The project contains a shared renderer abstraction, a native backend, a Metal liquid backend, API 5 material helpers, and a repair pass that connects scene-mod preferences and legacy panel call sites to the shared resolver. The implementation is still a prototype requiring macOS/Metal integration testing; see `REPAIR_NOTES.md` for the exact remaining limitations.
 
 ## Runtime resolution order
 
@@ -43,10 +35,10 @@ One shared glass system for every mod: **System Frosted Glass** (native) and **D
 4. Optional effect toggles (refraction, dispersion, fluid, caustics) apply to Liquid  
 5. Per mod: Settings → Mods → Glass renderer (Follow Global / System / Liquid / Disabled)  
 
-## Supported feature list
+## Feature overview
 
-**System:** native materials, tint, corner, border, glyph glass, panel glass  
+**System:** native materials, tint, corner, border, glyph glass, and panel glass.
 
-**Liquid:** backdrop sample, blur pyramid, height-field normals, refraction, Fresnel, GGX specular, roughness mix, absorption/tint, dispersion, fluid animation, caustics approx, iridescence, multi-surface pool, quality modes, automatic fallback  
+**Liquid prototype:** cropped window-view backdrop capture, blur pyramid, height-field normals, screen-space refraction, Fresnel, specular approximation, roughness mix, absorption/tint, material-driven dispersion/fluid/caustics parameters, and preset-based configuration.
 
-**SDK:** API 4 glass preserved; API 5 presets, material objects, `dy.materials`, `glassRenderer`
+**SDK:** API 4 glass syntax remains supported; API 5 presets, material objects, `dy.materials`, and `glassRenderer` are available. The exact gaps and unverified paths are listed in `REPAIR_NOTES.md` and `TESTING.md`.
