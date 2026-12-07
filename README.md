@@ -66,6 +66,11 @@ After editing `sdk/runtime`, `sdk/templates` or `sdk/dy.d.ts`, run `python3 scri
 > The HTML/`window.vw` API described further below is the **legacy** format: it is no longer rendered and legacy mods are refused on import.
 > The scene API (`dy`) keeps the same names for media, lyrics, audio, hooks, ports and bus.
 
+**Realtime graphs, app access, glow (new):** `graph` and `gauge` scene nodes, `dy.series` (rolling buffers), `dy.system.history`
+(the last 2 minutes of CPU / memory / battery, already filled when a mod starts) and `dy.apps` (icon, running / active state and
+Dock unread badge of WhatsApp, Discord, Spotify or any app; permission `apps`). Start from `dymod new you.demo --template showcase`.
+Deep Glow now follows fast-moving objects in the same frame (Settings > Performance > "Glow follows fast motion"). Details: [docs/MOD_SDK.md](docs/MOD_SDK.md).
+
 **Built-in mods:** Player Card, Neon Clock, Ports Inspector. In Settings > Mods the *Active mods* list shows one line per mod; the arrow on the right opens its properties.
 
 **Player Card** (timeline, time, lyrics and visualizer all work from the live position of the song):

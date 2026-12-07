@@ -15,6 +15,7 @@ enum ModEmbedded {
   var httpWait = {}, httpSeq = 1, busSubs = {}, store = {}, started = false, lastGood = "null";
   var compiled = null, providers = [], providerTried = "", localOffset = 0, override = null;
   var rawMedia = null, rawPosAt = 0, rawLyrics = null, lyricKey = "none";
+  var rawApps = null, sysAt = 0, seriesMap = {};
 
   function str(a) {
     if (typeof a === "string") return a;
@@ -329,6 +330,127 @@ enum ModEmbedded {
     lyrics: lyricsPort, bus: dy.bus
   };
 
+
+  // ---------- series: rolling history for realtime graphs ----------
+  // dy.series("cpu", {size: 120, interval: 1000}) -> a ring buffer. Push samples, hand .values() to a "graph" node.
+  // .phase() (0..1) is how far we are into the current sample interval: give it to the graph's "phase" so the line
+  // slides smoothly between samples instead of jumping once per sample.
+  function Series(name, size, interval) {
+    this.name = name; this.size = size; this.interval = interval; this.data = []; this.at = 0;
+  }
+  Series.prototype.push = function (v) {
+    v = +v; if (!isFinite(v)) v = 0;
+    this.data.push(v); if (this.data.length > this.size) this.data.splice(0, this.data.length - this.size);
+    this.at = Date.now(); return this;
+  };
+  Series.prototype.values = function () { return this.data.slice(); };
+  Series.prototype.padded = function () {   // always `size` values, older slots filled with the first sample
+    var d = this.data, out = [], fill = d.length ? d[0] : 0;
+    for (var i = d.length; i < this.size; i++) out.push(fill);
+    return out.concat(d);
+  };
+  Series.prototype.last = function () { return this.data.length ? this.data[this.data.length - 1] : 0; };
+  Series.prototype.min = function () { return this.data.length ? Math.min.apply(null, this.data) : 0; };
+  Series.prototype.max = function () { return this.data.length ? Math.max.apply(null, this.data) : 0; };
+  Series.prototype.avg = function () { var n = this.data.length, t = 0; for (var i = 0; i < n; i++) t += this.data[i]; return n ? t / n : 0; };
+  Series.prototype.clear = function () { this.data = []; this.at = 0; return this; };
+  Series.prototype.phase = function () {
+    if (!this.at || !(this.interval > 0)) return 0;
+    return Math.min(1, Math.max(0, (Date.now() - this.at) / this.interval));
+  };
+  Series.prototype.seed = function (arr, at) {
+    this.data = (arr || []).map(function (v) { v = +v; return isFinite(v) ? v : 0; }).slice(-this.size);
+    this.at = at || Date.now(); return this;
+  };
+  dy.series = function (name, opts) {
+    name = String(name); opts = opts || {};
+    var size = Math.max(2, Math.min(1000, Math.floor(opts.size || 120))), interval = +opts.interval || 1000;
+    var s = seriesMap[name];
+    if (!s) { s = seriesMap[name] = new Series(name, size, interval); }
+    else { s.size = size; s.interval = interval; if (s.data.length > size) s.data.splice(0, s.data.length - size); }
+    return s;
+  };
+  dy.series.has = function (name) { return !!seriesMap[String(name)]; };
+  dy.series.drop = function (name) { delete seriesMap[String(name)]; };
+  /** One-call helper: sample `fn()` into a series every `ms` (default 1000) and return the series. */
+  dy.series.sample = function (name, fn, ms, opts) {
+    opts = opts || {}; ms = Math.max(50, +ms || 1000); opts.interval = ms;
+    var s = dy.series(name, opts);
+    G.setInterval(function () { var v; try { v = fn(); } catch (e) { once("sample:" + name, "series sample '" + name + "' failed: " + str(e)); return; } if (v != null) s.push(v); }, ms);
+    return s;
+  };
+
+  // ---------- system history (the app keeps the last minutes, so graphs are full the moment a mod starts) ----------
+  // dy.system.history = {cpu: [...], memory: [...], battery: [...]} (oldest first, one value per second);
+  // dy.system.historyPhase = 0..1 progress to the next sample (feed it to a graph's "phase").
+  Object.defineProperty(dy, "systemPhase", {
+    get: function () { return sysAt ? Math.min(1, Math.max(0, (Date.now() - sysAt) / 1000)) : 0; }
+  });
+
+  // ---------- apps: basic info about any app (needs "apps"; open / hide need "apps.control") ----------
+  var APP_ALIASES = {
+    whatsapp: "net.whatsapp.WhatsApp", discord: "com.hnc.Discord", spotify: "com.spotify.client", telegram: "ru.keepcoder.Telegram",
+    slack: "com.tinyspeck.slackmacgap", signal: "org.whispersystems.signal-desktop", messages: "com.apple.MobileSMS", mail: "com.apple.mail",
+    music: "com.apple.Music", safari: "com.apple.Safari", chrome: "com.google.Chrome", firefox: "org.mozilla.firefox", brave: "com.brave.Browser",
+    arc: "company.thebrowser.Browser", edge: "com.microsoft.edgemac", teams: "com.microsoft.teams2", zoom: "us.zoom.xos", notion: "notion.id",
+    obsidian: "md.obsidian", vscode: "com.microsoft.VSCode", xcode: "com.apple.dt.Xcode", terminal: "com.apple.Terminal", finder: "com.apple.finder",
+    calendar: "com.apple.iCal", notes: "com.apple.Notes", facetime: "com.apple.FaceTime", steam: "com.valvesoftware.steam", twitter: "com.twitter.twitter-mac",
+    x: "com.twitter.twitter-mac", messenger: "com.facebook.archon", instagram: "com.burbn.instagram", line: "jp.naver.line.mac", wechat: "com.tencent.xinWeChat"
+  };
+  function appKey(q) {
+    q = String(q == null ? "" : q).trim(); var low = q.toLowerCase();
+    return APP_ALIASES[low] || q;
+  }
+  function blankApp(q) {
+    var id = appKey(q);
+    return { id: id, name: String(q || ""), installed: false, running: false, active: false, hidden: false, badge: null, unread: 0, icon: "@app:" + id, nowPlaying: null, details: null, known: false };
+  }
+  function findApp(q) {
+    var id = appKey(q), low = String(q == null ? "" : q).toLowerCase(), list = rawApps ? rawApps.list : [];
+    var hit = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) { hit = list[i]; break; }
+      if (!hit && String(list[i].name).toLowerCase() === low) hit = list[i];
+    }
+    if (!hit) return blankApp(q);
+    var o = {}; for (var k in hit) o[k] = hit[k];
+    o.icon = "@app:" + o.id; o.known = true;
+    if (o.badge === undefined) o.badge = null;
+    if (o.details === undefined) o.details = null;
+    var b = o.badge, n = parseInt(b, 10);
+    o.unread = isFinite(n) && n > 0 ? n : (b ? 1 : 0);
+    var m = dy.media;
+    o.nowPlaying = m && (m.app === o.name || (m.bundle && m.bundle === o.id)) ? m : null;
+    return o;
+  }
+  function needApps(fn, fallback) {
+    return function () {
+      if (!has("apps")) { once("perm:apps", "dy.apps needs the 'apps' permission in manifest.json"); return typeof fallback === "function" ? fallback.apply(null, arguments) : fallback; }
+      return fn.apply(null, arguments);
+    };
+  }
+  function appCmd(cmd) {
+    return function (q) {
+      if (!has("apps.control")) { once("perm:apps.control", "dy.apps." + cmd + " needs the 'apps.control' permission in manifest.json"); return false; }
+      return !!N.appControl(cmd, appKey(q));
+    };
+  }
+  dy.apps = {
+    /** Everything Dynawall knows about one app. Always returns an object (installed:false when unknown). `q`: bundle id, name or a short name like "discord". */
+    get: needApps(findApp, blankApp),
+    /** Running apps, plus the well-known apps that are installed (dy.apps.known). */
+    list: needApps(function () { return rawApps ? rawApps.list.map(function (a) { return findApp(a.id); }) : []; }, []),
+    running: needApps(function () { return (rawApps ? rawApps.list : []).filter(function (a) { return a.running; }).map(function (a) { return findApp(a.id); }); }, []),
+    /** The app in front right now, or null. */
+    get active() { return has("apps") && rawApps && rawApps.active ? findApp(rawApps.active) : null; },
+    /** true when macOS Accessibility is allowed, so Dock badges (unread counts) can be read. */
+    get badgeAccess() { return !!(rawApps && rawApps.badgeAccess); },
+    /** Short names accepted by get(): {discord: "com.hnc.Discord", ...} */
+    known: function () { var o = {}; for (var k in APP_ALIASES) o[k] = APP_ALIASES[k]; return o; },
+    onChange: function (fn) { return on("apps", fn); },
+    open: appCmd("open"), hide: appCmd("hide")
+  };
+
   // ---------- scene compiler: "=expression" strings, "when", "for" ----------
   var exprCache = {};
   function exprFn(src) {
@@ -381,6 +503,21 @@ enum ModEmbedded {
     try { var f = compileNode(JSON.parse(json)); compiled = function () { var out = []; f({}, out); return out[0] || null; }; }
     catch (e) { once("scene", "scene.json could not be loaded: " + str(e)); }
   };
+  // A tree built in dy.render may use "when" like scene.json does: nodes whose "when" is falsy are dropped.
+  function prune(n) {
+    if (!n || typeof n !== "object") return n;
+    if (Array.isArray(n.children)) {
+      var out = [];
+      for (var i = 0; i < n.children.length; i++) {
+        var c = n.children[i];
+        if (c && typeof c === "object" && "when" in c && !c.when) continue;
+        out.push(prune(c));
+      }
+      n.children = out;
+    }
+    if ("when" in n) delete n.when;
+    return n;
+  }
   G.__dyNoop = function () {};
   G.__dyInit = function (json) {
     var s = JSON.parse(json);
@@ -395,7 +532,8 @@ enum ModEmbedded {
       dy.options = s.options; if (changed && started) emit("options", dy.options);
     }
     if (s.size) dy.size = s.size;
-    if (s.system) dy.system = s.system;
+    if (s.system) { dy.system = s.system; sysAt = Date.now(); if (started) emit("system", dy.system); }
+    if ("apps" in s) { rawApps = s.apps; if (started && has("apps")) emit("apps", dy.apps.list()); }
     if (s.paused !== undefined) { var was = dy.paused; dy.paused = !!s.paused; if (started && was !== dy.paused) emit("paused", dy.paused); }
     if ("media" in s) setMedia(s.media);
     if ("lyrics" in s) { rawLyrics = s.lyrics; dy.lyrics = rawLyrics ? applyFilter("lyrics", rawLyrics, dy.media) : null; if (started) emit("lyrics", dy.lyrics); }
@@ -415,6 +553,7 @@ enum ModEmbedded {
       if (!started) { started = true; emit("ready"); }
       if (t) emit("tick", { media: dy.media, lyric: dy.lyric, time: dy.time });
       var tree = typeof dy.render === "function" ? dy.render(dy) : (compiled ? compiled() : null);
+      if (tree && typeof dy.render === "function") tree = ("when" in tree && !tree.when) ? null : prune(tree);
       var s = JSON.stringify(tree === undefined ? null : tree);
       lastGood = s; return s;
     } catch (e) { once("step:" + (e && e.message), "error: " + str(e)); return lastGood; }
@@ -478,7 +617,20 @@ type DyOp =
   | { op: "text"; x: number; y: number; text: string; size?: number; color?: DyColor; weight?: string; align?: "leading" | "center" | "trailing"; a?: number };
 interface DyCanvas extends DyStyle { type: "canvas"; /** "px" (default) or "norm" (0…1 of the node's size) */ unit?: "px" | "norm"; ops: DyOp[] }
 interface DySpacer extends DyStyle { type: "spacer" }
-type DyNode = DyStack | DyText | DyImage | DyShape | DyBars | DyProgress | DyCanvas | DySpacer;
+interface DyGraphSeries { values: number[]; color?: DyColor; style?: "line" | "area" | "step" | "bars"; lineWidth?: number }
+/** A realtime graph. Give it `values` (one line) or `series` (up to 8 lines). Give it a w and h. */
+interface DyGraph extends DyStyle {
+  type: "graph";
+  values?: number[]; series?: DyGraphSeries[];
+  style?: "line" | "area" | "step" | "bars"; color?: DyColor; lineWidth?: number;
+  /** fixed value range; without them the range follows the data (starting at 0 for positive data) */ min?: number; max?: number;
+  /** 0…1: slides the graph left between two samples so it moves smoothly. Use dy.systemPhase or series.phase() */ phase?: number;
+  /** number of horizontal guide lines (0…12) */ grid?: number; gridColor?: DyColor;
+  smooth?: boolean; /** mark the newest value */ dot?: boolean; /** area fill strength 0…1 (default 0.4) */ fillOpacity?: number;
+}
+/** A circular gauge: a 270° arc, or a full ring. */
+interface DyGauge extends DyStyle { type: "gauge"; value: number; style?: "arc" | "ring"; color?: DyColor; track?: DyColor; thickness?: number }
+type DyNode = DyStack | DyText | DyImage | DyShape | DyBars | DyProgress | DyCanvas | DyGraph | DyGauge | DySpacer;
 
 interface DyMedia {
   source: string; app: string; kind: "audio" | "video"; title: string; artist: string; album: string;
@@ -490,9 +642,48 @@ interface DyLyricLine { t: number; text: string }
 interface DyLyrics { trackID: string; synced: boolean; instrumental: boolean; lines: DyLyricLine[]; plain: string; source: string; duration: number; offset: number }
 interface DyLyric { synced: boolean; index: number; text: string; prev: string; next: string; start: number; end: number; progress: number }
 interface DyAudio { /** 64 bands, 0…1 */ bands: number[]; level: number; bass: number; mid: number; treble: number }
-interface DySystem { cpu?: number; memory?: number; battery?: number; charging?: boolean; trashItems?: number; trashBytes?: number }
+interface DySystem {
+  cpu?: number; memory?: number; battery?: number; charging?: boolean; trashItems?: number; trashBytes?: number;
+  /** the last 120 seconds, oldest first, one value per second; already full when the mod starts */
+  history?: { cpu: number[]; memory: number[]; battery?: number[] };
+}
+/** A rolling buffer of numbers for realtime graphs. */
+interface DySeries {
+  readonly name: string; readonly size: number;
+  push(value: number): DySeries;
+  /** the values pushed so far (at most `size`) */ values(): number[];
+  /** always `size` values; slots that have no sample yet repeat the oldest value */ padded(): number[];
+  last(): number; min(): number; max(): number; avg(): number; clear(): DySeries;
+  /** 0…1: how far we are into the current sample interval; give it to a graph's `phase` */ phase(): number;
+  /** fill from saved values */ seed(values: number[], at?: number): DySeries;
+}
+interface DySeriesFactory {
+  (name: string, opts?: { size?: number; interval?: number }): DySeries;
+  has(name: string): boolean; drop(name: string): void;
+  /** calls fn every `ms` (default 1000) and pushes what it returns */ sample(name: string, fn: () => number | null | undefined, ms?: number, opts?: { size?: number }): DySeries;
+}
+interface DyApp {
+  /** bundle id, e.g. "com.hnc.Discord" */ id: string; name: string;
+  installed: boolean; running: boolean; /** in front right now */ active: boolean; hidden: boolean;
+  /** what the Dock shows on the icon ("3", "•"), or null. Needs Accessibility (dy.apps.badgeAccess) */ badge: string | null;
+  /** the badge as a number: 0 = none, 1 for a dot */ unread: number;
+  /** use as an image src; works for apps that are not running too */ icon: string;
+  /** the track, when this app is what dy.media comes from (Spotify, Music, a browser tab) */ nowPlaying: DyMedia | null;
+  /** extra facts from a native AppDetailProvider, if one exists for this app */ details: Record<string, any> | null;
+  /** false when Dynawall has no entry for it (then only id, name, icon and installed:false are meaningful) */ known: boolean;
+}
+interface DyApps {
+  /** one app by bundle id, name or short name ("discord", "whatsapp", "spotify"…). Never null. */ get(query: string): DyApp;
+  /** running apps plus the well-known installed ones */ list(): DyApp[]; running(): DyApp[];
+  /** the app in front, or null */ readonly active: DyApp | null;
+  /** true when macOS Accessibility is allowed (needed for badges) */ readonly badgeAccess: boolean;
+  /** the short names get() understands */ known(): Record<string, string>;
+  onChange(fn: (apps: DyApp[]) => void): DyUnsub;
+  /** needs "apps.control" */ open(query: string): boolean;
+  /** needs "apps.control" */ hide(query: string): boolean;
+}
 interface DyHttpResponse { ok: boolean; status: number; text: string; json(): any }
-type DyEvent = "ready" | "tick" | "media" | "track" | "play" | "pause" | "seek" | "lyrics" | "lyricsState" | "line" | "options" | "paused";
+type DyEvent = "ready" | "tick" | "media" | "track" | "play" | "pause" | "seek" | "lyrics" | "lyricsState" | "line" | "options" | "paused" | "system" | "apps";
 type DyUnsub = () => void;
 
 interface Dy {
@@ -509,6 +700,9 @@ interface Dy {
   /** needs "audio" in permissions */ audio: DyAudio | null;
   /** needs "systemMetrics" in permissions */ system: DySystem;
   time: Date;
+  /** 0…1 progress to the next system sample (once per second); give it to a graph's `phase` */ readonly systemPhase: number;
+  /** needs "apps": installed / running apps, icons, Dock badges */ apps: DyApps;
+  /** rolling number buffers for realtime graphs */ series: DySeriesFactory;
   paused: boolean;
   vars: Record<string, any>;
   /** return the scene to draw; called every tick and after every change */ render?: (dy: Dy) => DyNode | null | undefined;
@@ -662,6 +856,91 @@ declare const dy: Dy;
         }
       ]
     }
+  ]
+}
+"""#,
+        ],
+        "showcase": [
+            "main.js": #"""
+// @ts-check
+/// <reference path="dy.d.ts" />
+// Showcase: a realtime graph, a gauge and app tiles in one mod. Delete what you do not need.
+//  - graphs:  dy.system.history.cpu / .memory are filled by Dynawall (one value per second, already full when the mod
+//             starts). dy.systemPhase (0..1) slides the line between two samples. For your own numbers use
+//             dy.series("name", {size: 60, interval: 1000}).push(value), then .padded() and .phase().
+//  - apps:    dy.apps.get("discord") -> {name, running, active, badge, unread, icon, nowPlaying}. Short names work for the
+//             well-known apps (dy.apps.known()); any other app by its bundle id, e.g. "com.apple.Notes".
+//             Dock badges (unread counts) need macOS Accessibility: Settings > Mods > "Allow unread badges".
+
+/** @param {string} q @param {string} accent */
+function appTile(q, accent) {
+  const a = dy.apps.get(q);
+  const dim = a.installed ? (a.running ? 1 : 0.45) : 0.2;
+  return {
+    type: "vstack", spacing: 4, align: "center", w: 64,
+    children: [
+      {
+        type: "zstack", align: "topTrailing", w: 48, h: 48,
+        children: [
+          { type: "image", src: a.icon, fit: "fit", w: 44, h: 44, opacity: dim, radius: 10 },
+          { type: "text", text: a.unread > 99 ? "99+" : String(a.unread), size: 10, weight: "bold", color: "#FFFFFF",
+            padX: 5, padY: 1, bg: "#FF3B30", radius: 8, when: a.unread > 0 },
+          { type: "shape", shape: "circle", fill: accent, w: 8, h: 8, x: 2, y: 38, when: a.active }
+        ]
+      },
+      { type: "text", text: a.name || q, size: 10, color: "#FFFFFFCC", lines: 1, minScale: 0.7 }
+    ]
+  };
+}
+
+dy.render = function () {
+  const o = dy.options;
+  const hist = dy.system.history || { cpu: [], memory: [] };
+  const cpu = dy.system.cpu || 0;
+  const names = String(o.apps || "").split(",").map(s => s.trim()).filter(Boolean).slice(0, 6);
+  return {
+    type: "vstack", spacing: 12, pad: 16, radius: 22, glass: true,
+    children: [
+      {
+        type: "hstack", spacing: 14,
+        children: [
+          {
+            type: "zstack", w: 84, h: 84,
+            children: [
+              { type: "gauge", value: cpu / 100, color: o.accent, thickness: 9, w: 84, h: 84 },
+              { type: "text", text: Math.round(cpu) + "%", size: 18, weight: "semibold", digits: true }
+            ]
+          },
+          {
+            type: "graph", w: 340, h: 84, style: o.style, smooth: o.smooth, grid: 2, dot: true,
+            phase: dy.systemPhase, min: 0, max: 100, color: o.accent,
+            glow: o.glow ? { preset: "soft", radius: 18, threshold: 0.2 } : false,
+            series: [
+              { values: hist.cpu || [], color: o.accent },
+              { values: hist.memory || [], color: "#FF9F0A", style: "line" }
+            ]
+          }
+        ]
+      },
+      { type: "hstack", spacing: 10, children: names.map(n => appTile(n, o.accent)) }
+    ]
+  };
+};
+"""#,
+            "manifest.json": #"""
+{
+  "id": "{{id}}", "name": "{{name}}", "author": "you", "version": "1.0",
+  "kind": "scene", "api": 4,
+  "width": 480, "height": 270,
+  "tick": 10,
+  "permissions": ["systemMetrics", "apps"],
+  "glass": "frosted",
+  "options": [
+    { "id": "accent", "label": "Accent", "type": "color", "default": "#7AE7FF" },
+    { "id": "style", "label": "Graph style", "type": "choice", "default": "area", "choices": ["area|Area", "line|Line", "step|Steps", "bars|Bars"] },
+    { "id": "smooth", "label": "Smooth curves", "type": "bool", "default": true },
+    { "id": "glow", "label": "Glow the graph", "type": "bool", "default": false },
+    { "id": "apps", "label": "Apps to show (comma separated)", "type": "text", "default": "discord, whatsapp, spotify, telegram" }
   ]
 }
 """#,

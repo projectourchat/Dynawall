@@ -1,7 +1,7 @@
 // Loads every template exactly as the host does (scene.json / main.js + manifest defaults) and renders it with fake live data.
 const vm = require("vm"), fs = require("fs"), path = require("path"), assert = require("assert");
 const prelude = fs.readFileSync(path.join(__dirname, "../runtime/prelude.js"), "utf8");
-const KNOWN = new Set(["stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "spacer"]);
+const KNOWN = new Set(["stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "graph", "gauge", "spacer"]);
 
 function run(name, data, tickData) {
   const dir = path.join(__dirname, "../templates", name);
@@ -44,4 +44,22 @@ const bands = Array.from({ length: 64 }, (_, i) => i / 63);
 t = run("spectrum", { media: null }, { audio: { bands, level: .5, bass: .2, mid: .3, treble: .4 } });
 assert.strictEqual(t.type, "bars"); assert.strictEqual(t.values.length, 32);
 assert.ok(t.values[31] > t.values[0]);
+// showcase: realtime graph + gauge + app tiles
+{
+  const hist = { cpu: Array.from({ length: 120 }, (_, i) => 20 + (i % 30)), memory: Array.from({ length: 120 }, () => 60) };
+  const apps = { badgeAccess: true, active: "com.hnc.Discord", list: [
+    { id: "com.hnc.Discord", name: "Discord", installed: true, running: true, active: true, hidden: false, badge: "4" },
+    { id: "net.whatsapp.WhatsApp", name: "WhatsApp", installed: true, running: false, active: false, hidden: false } ] };
+  t = run("showcase", { system: { cpu: 42, memory: 61, history: hist }, apps }, {});
+  const g = find(t, n => n.type === "graph");
+  assert.strictEqual(g.series.length, 2); assert.strictEqual(g.series[0].values.length, 120);
+  assert.ok(g.phase >= 0 && g.phase <= 1);
+  assert.strictEqual(find(t, n => n.type === "gauge").value, 0.42);
+  const tiles = t.children[1].children; assert.strictEqual(tiles.length, 4);
+  assert.strictEqual(find(tiles[0], n => n.type === "image").src, "@app:com.hnc.Discord");
+  assert.strictEqual(find(tiles[0], n => n.type === "text" && n.text === "4") !== undefined, true, "unread badge shown");
+  assert.strictEqual(find(tiles[1], n => n.type === "text" && n.text === "0"), undefined, "no badge bubble at 0");
+  t = run("showcase", { media: null }, {});   // before any data: must not throw or log errors
+  assert.strictEqual(find(t, n => n.type === "graph").series[0].values.length, 0);
+}
 console.log("all template tests passed");

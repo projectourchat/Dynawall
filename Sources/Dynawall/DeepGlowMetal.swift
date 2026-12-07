@@ -404,7 +404,9 @@ final class DeepGlowEngine {
 
     /// Runs the whole bloom for one capture and presents it. Allocates nothing that outlives the call
     /// (textures, pass descriptors and bytes are all prepared in `GlowTargets`).
-    func encode(_ t: GlowTargets, levels: Int, uniforms: DGUniforms, drawable: CAMetalDrawable,
+    /// `sync`: present together with the current Core Animation transaction (the layer must have
+    /// `presentsWithTransaction = true`), so the halo and the crisp node appear in the very same frame.
+    func encode(_ t: GlowTargets, levels: Int, uniforms: DGUniforms, drawable: CAMetalDrawable, sync: Bool = false,
                 completion: @escaping () -> Void) {
         guard let cb = queue.makeCommandBuffer() else { completion(); return }
         var u = uniforms
@@ -420,9 +422,15 @@ final class DeepGlowEngine {
         compositeDesc.colorAttachments[0].texture = drawable.texture
         pass(cb, compositeDesc, psoComposite, t.tex[1], &u, dirtTex: dirt)
 
-        cb.present(drawable)
         cb.addCompletedHandler { _ in completion() }
-        cb.commit()
+        if sync {
+            cb.commit()
+            cb.waitUntilScheduled()
+            drawable.present()
+        } else {
+            cb.present(drawable)
+            cb.commit()
+        }
     }
 }
 

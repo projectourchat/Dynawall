@@ -60,6 +60,10 @@ struct ModsSettingsView: View {
                                     if let perms = mod.manifest.permissions, !perms.isEmpty {
                                         Text("Uses: " + perms.joined(separator: ", "))
                                             .font(.caption2).foregroundColor(.secondary)
+                                        if perms.contains("apps") && !AppMonitor.shared.badgeAccessGranted {
+                                            Button("Allow unread badges (Accessibility)…") { AppMonitor.shared.requestBadgeAccess() }
+                                                .font(.caption2)
+                                        }
                                     }
                                     if let n = console.errorCount[mod.id], n > 0 {
                                         Text("\(n) error(s), see the Developer tab").font(.caption2).foregroundColor(.red)

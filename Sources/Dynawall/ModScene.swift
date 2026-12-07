@@ -189,6 +189,8 @@ enum SceneImageCache {
             guard let a = np.artwork, a.id == np.media?.trackID else { return nil }
             return ArtworkImageCache.image(for: a)
         }
+        // "@app:<bundle id>" is the icon of an app (dy.apps.get(...).icon). Only the picture; facts about apps need "apps".
+        if src.hasPrefix("@app:") { return AppMonitor.shared.icon(for: String(src.dropFirst(5))) }
         guard !src.isEmpty, !src.hasPrefix("/"), !src.contains("..") else { return nil }
         let base = env.dir.resolvingSymlinksInPath()
         let file = base.appendingPathComponent(src).standardizedFileURL
@@ -268,6 +270,8 @@ struct SceneNodeContent: View {
         case "bars": SceneBars(node: node)
         case "progress": SceneProgress(node: node)
         case "canvas": SceneCanvas(node: node)
+        case "graph": SceneGraph(node: node)
+        case "gauge": SceneGauge(node: node)
         case "spacer": Spacer(minLength: 0)
         default: SceneStack(node: node, env: env)
         }
@@ -697,5 +701,204 @@ struct ScriptedModView: View {
         .frame(width: size.width, height: size.height)
         .onAppear { host.configure(size: size, options: options) }
         .onChange(of: signature) { _, _ in host.configure(size: size, options: options) }
+    }
+}
+
+
+// MARK: Graph (realtime line / area / step / bars from a list of values)
+
+/// `{ "type": "graph", "values": [...], "style": "line" | "area" | "step" | "bars", "color": "#44CCFF" }`
+/// or several lines: `"series": [ { "values": [...], "color": "...", "style": "area" }, ... ]`.
+/// `min` / `max` fix the value range (auto when missing), `phase` 0…1 slides the graph left between two samples so
+/// it moves smoothly (feed it `dy.systemPhase` or `series.phase()`), `grid` = number of horizontal guide lines,
+/// `smooth` rounds the corners, `dot` marks the newest value, `lineWidth`, `gridColor`, `fillOpacity`.
+struct SceneGraph: View {
+    let node: SceneNode
+
+    private struct Trace {
+        var values: [Double]
+        var color: Color
+        var style: String
+        var width: CGFloat
+    }
+
+    private static func values(_ any: Any?) -> [Double] {
+        guard let a = any as? [Any] else { return [] }
+        var out: [Double] = []
+        for item in a.suffix(1000) {
+            if let d = item as? Double, d.isFinite { out.append(d) } else { out.append(0) }
+        }
+        return out
+    }
+
+    private func traces() -> [Trace] {
+        let baseColor = node.str("color") ?? "#7AE7FF"
+        let baseStyle = node.str("style") ?? "line"
+        let baseWidth = node.num("lineWidth") ?? 2
+        var out: [Trace] = []
+        if let list = node.p["series"] as? [[String: Any]] {
+            for o in list.prefix(8) {
+                let v = SceneGraph.values(o["values"])
+                if v.isEmpty { continue }
+                let c = (o["color"] as? String) ?? baseColor
+                let st = (o["style"] as? String) ?? baseStyle
+                var w = baseWidth
+                if let lw = o["lineWidth"] as? Double, lw.isFinite { w = CGFloat(lw) }
+                out.append(Trace(values: v, color: Color(dyHex: c), style: st, width: w))
+            }
+        }
+        let single = SceneGraph.values(node.p["values"])
+        if !single.isEmpty {
+            out.insert(Trace(values: single, color: Color(dyHex: baseColor), style: baseStyle, width: baseWidth), at: 0)
+        }
+        return out
+    }
+
+    private static func linePath(_ pts: [CGPoint], smooth: Bool, step: Bool) -> Path {
+        var path = Path()
+        guard let first = pts.first else { return path }
+        path.move(to: first)
+        if pts.count == 1 {
+            path.addLine(to: CGPoint(x: first.x + 0.01, y: first.y))
+            return path
+        }
+        if step {
+            for i in 1..<pts.count {
+                path.addLine(to: CGPoint(x: pts[i].x, y: pts[i - 1].y))
+                path.addLine(to: pts[i])
+            }
+            return path
+        }
+        if smooth && pts.count > 2 {
+            let last = pts.count - 1
+            for i in 0..<last {
+                let p0 = pts[max(0, i - 1)]
+                let p1 = pts[i]
+                let p2 = pts[i + 1]
+                let p3 = pts[min(last, i + 2)]
+                let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+                let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+                path.addCurve(to: p2, control1: c1, control2: c2)
+            }
+            return path
+        }
+        for i in 1..<pts.count { path.addLine(to: pts[i]) }
+        return path
+    }
+
+    var body: some View {
+        let all = traces()
+        let smooth = node.bool("smooth")
+        let dot = node.bool("dot")
+        let gridLines = Int(max(0, min(12, node.num("grid") ?? 0)))
+        let gridColor = Color(dyHex: node.str("gridColor") ?? "#FFFFFF22")
+        let phase = Double(min(1, max(0, node.num("phase") ?? 0)))
+        let fillOpacity = Double(min(1, max(0, node.num("fillOpacity") ?? 0.4)))
+        let fixedMin = node.num("min")
+        let fixedMax = node.num("max")
+        Canvas { ctx, size in
+            guard size.width > 2, size.height > 2, !all.isEmpty else { return }
+            var lo = Double.greatestFiniteMagnitude
+            var hi = -Double.greatestFiniteMagnitude
+            for t in all {
+                for v in t.values { lo = min(lo, v); hi = max(hi, v) }
+            }
+            if let m = fixedMin { lo = Double(m) } else if lo > 0 { lo = 0 }
+            if let m = fixedMax { hi = Double(m) }
+            if hi - lo < 1e-9 { hi = lo + 1 }
+            let pad: CGFloat = 3
+            let top = pad
+            let bottom = size.height - pad
+            let plotH = bottom - top
+
+            if gridLines > 0 {
+                for g in 0...gridLines {
+                    let y = top + plotH * CGFloat(g) / CGFloat(gridLines)
+                    var gp = Path()
+                    gp.move(to: CGPoint(x: 0, y: y))
+                    gp.addLine(to: CGPoint(x: size.width, y: y))
+                    ctx.stroke(gp, with: .color(gridColor), lineWidth: 1)
+                }
+            }
+
+            for t in all {
+                let n = t.values.count
+                let stepX = size.width / CGFloat(max(1, n - 1))
+                let shift = CGFloat(phase) * stepX
+                var pts: [CGPoint] = []
+                pts.reserveCapacity(n + 1)
+                for i in 0..<n {
+                    let x = size.width - CGFloat(n - 1 - i) * stepX - shift
+                    let norm = (t.values[i] - lo) / (hi - lo)
+                    let y = bottom - plotH * CGFloat(min(1, max(0, norm)))
+                    pts.append(CGPoint(x: x, y: y))
+                }
+                if shift > 0.5, let last = pts.last {
+                    pts.append(CGPoint(x: size.width, y: last.y))    // hold the newest value until the next sample arrives
+                }
+                if t.style == "bars" {
+                    let bw = max(1, stepX * 0.7)
+                    for p in pts.prefix(n) {
+                        let r = CGRect(x: p.x - bw / 2, y: p.y, width: bw, height: max(1, bottom - p.y))
+                        ctx.fill(Path(roundedRect: r, cornerRadius: min(2, bw / 2)), with: .color(t.color))
+                    }
+                    continue
+                }
+                let line = SceneGraph.linePath(pts, smooth: smooth, step: t.style == "step")
+                if t.style == "area", let f = pts.first, let l = pts.last {
+                    var area = line
+                    area.addLine(to: CGPoint(x: l.x, y: bottom))
+                    area.addLine(to: CGPoint(x: f.x, y: bottom))
+                    area.closeSubpath()
+                    let shade = Gradient(colors: [t.color.opacity(fillOpacity), t.color.opacity(0.02)])
+                    ctx.fill(area, with: .linearGradient(shade, startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
+                }
+                ctx.stroke(line, with: .color(t.color), style: StrokeStyle(lineWidth: t.width, lineCap: .round, lineJoin: .round))
+                if dot, let l = pts.last {
+                    let r = t.width * 1.8
+                    ctx.fill(Path(ellipseIn: CGRect(x: l.x - r, y: l.y - r, width: r * 2, height: r * 2)), with: .color(t.color))
+                }
+            }
+        }
+        .clipped()
+    }
+}
+
+// MARK: Gauge (arc or ring)
+
+/// `{ "type": "gauge", "value": 0.42, "style": "arc" | "ring", "color": "...", "track": "...", "thickness": 10 }`
+struct SceneGauge: View {
+    let node: SceneNode
+
+    private static func arc(center: CGPoint, radius: CGFloat, from: Double, to: Double) -> Path {
+        var path = Path()
+        let steps = max(2, Int(abs(to - from) / 3))
+        for i in 0...steps {
+            let a = (from + (to - from) * Double(i) / Double(steps)) * .pi / 180
+            let pt = CGPoint(x: center.x + radius * CGFloat(cos(a)), y: center.y + radius * CGFloat(sin(a)))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        return path
+    }
+
+    var body: some View {
+        let value = Double(min(1, max(0, node.num("value") ?? 0)))
+        let color = Color(dyHex: node.str("color") ?? "#7AE7FF")
+        let track = Color(dyHex: node.str("track") ?? "#FFFFFF33")
+        let thickness = node.num("thickness") ?? 10
+        let ring = node.str("style") == "ring"
+        Canvas { ctx, size in
+            let side = min(size.width, size.height)
+            guard side > thickness * 2 else { return }
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let radius = side / 2 - thickness / 2 - 1
+            let from = ring ? -90.0 : 135.0
+            let span = ring ? 360.0 : 270.0
+            let style = StrokeStyle(lineWidth: thickness, lineCap: .round)
+            ctx.stroke(SceneGauge.arc(center: center, radius: radius, from: from, to: from + span), with: .color(track), style: style)
+            if value > 0.001 {
+                ctx.stroke(SceneGauge.arc(center: center, radius: radius, from: from, to: from + span * value), with: .color(color), style: style)
+            }
+        }
     }
 }

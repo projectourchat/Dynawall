@@ -16,6 +16,10 @@ final class SystemMonitor: ObservableObject {
     static let shared = SystemMonitor()
     @Published var stats = SystemStats()
     @Published var paused = false
+    /// The last ~5 minutes of cpu / memory / battery, one value per second, oldest first. Kept here (not in each mod)
+    /// so a graph is already full the moment a mod starts. Read on the main thread.
+    private(set) var history: [String: [Double]] = [:]
+    static let historyLimit = 300
     private var prev: (busy: UInt64, total: UInt64)?
     private var trashItems: Int?
     private var trashBytes: Int64?
@@ -56,6 +60,13 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
+    private func record(_ key: String, _ value: Double) {
+        var a = history[key] ?? []
+        a.append(value.isFinite ? value : 0)
+        if a.count > SystemMonitor.historyLimit { a.removeFirst(a.count - SystemMonitor.historyLimit) }
+        history[key] = a
+    }
+
     private func tick() {
         var s = SystemStats()
         s.cpu = cpu()
@@ -63,6 +74,9 @@ final class SystemMonitor: ObservableObject {
         if let b = battery() { s.battery = b.0; s.charging = b.1 }
         s.trashItems = trashItems
         s.trashBytes = trashBytes
+        record("cpu", s.cpu)
+        record("memory", s.memory)
+        if let b = s.battery { record("battery", b) }
         stats = s
     }
 

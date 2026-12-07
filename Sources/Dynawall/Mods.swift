@@ -311,7 +311,11 @@ final class ModLibrary: ObservableObject {
             ("lyrics.write", "wants to change the lyrics",
              "This mod can supply lyrics for the song that is playing and change the lyrics timing, which every mod and Settings > Media then use. Only allow this for mods you trust."),
             ("bus", "wants to talk to other mods",
-             "This mod can send and receive messages to and from your other mods. Only allow this for mods you trust.")
+             "This mod can send and receive messages to and from your other mods. Only allow this for mods you trust."),
+            ("apps", "wants to see your apps",
+             "This mod can see which apps are installed and running, which one is in front, their icons and (if you allow Accessibility) their Dock badges such as unread counts. It cannot read messages or content. Only allow this for mods you trust."),
+            ("apps.control", "wants to open and hide apps",
+             "This mod can open apps and hide them. Only allow this for mods you trust.")
         ]
         for (perm, title, text) in asks where m.permissions?.contains(perm) == true {
             let a = NSAlert()

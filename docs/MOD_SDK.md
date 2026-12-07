@@ -60,6 +60,8 @@ No terminal? **Settings > Developer** can create (from a template), link and rel
 | `systemMetrics` | `dy.system` (cpu, memory, battery, trash) | no |
 | `network` | `dy.http` | yes |
 | `media.control` | `dy.player` (play, pause, next, seek) | yes |
+| `apps` | `dy.apps` (installed / running apps, icons, Dock badges) | yes |
+| `apps.control` | `dy.apps.open / hide` | yes |
 | `lyrics.write` | change lyrics / timing for every mod | yes |
 | `bus` | message other mods | yes |
 
@@ -76,7 +78,7 @@ Inside expressions `media`, `lyric`, `options`, `audio`, `time`, `size`, `vars`�
 `fmt(date, "HH:mm")`, `fmtTime(seconds)`, `clamp`, `lerp`, `map`, `hsl`, `rgba`, `mix`, `pad2`.
 `media` is `null` when nothing plays — use `media?.title`. A failing expression just leaves that key unset and logs to the console.
 
-**Structure keys (any node):** `"when": "=expr"` (node is skipped when falsy).
+**Structure keys (any node):** `"when": "=expr"` (node is skipped when falsy). `when` also works in the tree a `dy.render` returns (`when: cond`).
 **Loops:** `{ "type": "for", "in": "=list or a number", "as": "item", "index": "i", "children": [ … ] }` expands to its children once per item (max 512).
 
 ### Node types
@@ -88,6 +90,8 @@ Inside expressions `media`, `lyric`, `options`, `audio`, `time`, `size`, `vars`�
 | `shape` | `shape` (`rect circle ellipse capsule`), `fill`, `gradient` ([colors]) + `angle`, `stroke`, `lineWidth`, `radius` |
 | `bars` | `values` (0…1 list), `color gap radius minHeight`, `mode` (`bottom`/`center`) — the efficient audio visualizer |
 | `progress` | `value` 0…1, `color track thickness`, `style` (`line`/`wave`), `amplitude wavelength phase` |
+| `graph` | realtime graph: `values` (one line) or `series: [{values, color, style}]` (up to 8), `style` (`line area step bars`), `color lineWidth`, `min max` (auto when missing), `phase` 0…1 (smooth sliding), `grid` (guide lines), `gridColor`, `smooth`, `dot`, `fillOpacity`. Give it `w` and `h` |
+| `gauge` | `value` 0…1, `style` (`arc` 270° / `ring`), `color track thickness`. Give it `w` and `h` |
 | `canvas` | `ops` list (below), `unit` (`px`/`norm`) — free drawing |
 | `spacer` | pushes siblings apart |
 
@@ -120,6 +124,46 @@ Filters change what **your** mod sees: `dy.filter("position" | "media" | "lyric"
 `dy.storage.get/set/remove/all/clear` (saved per mod, survives restarts) · `setTimeout/setInterval/clear*` ·
 `dy.http.get/post` (promises; permission `network`) · `dy.player.*` (permission `media.control`) ·
 `dy.bus.publish/subscribe` (permission `bus`, 64 KB JSON messages) · `console.log/warn/error` → Settings > Developer.
+
+### Realtime graphs: `dy.system.history`, `dy.series`, `graph`, `gauge`
+`graph` draws numbers you give it; Dynawall keeps the history so a graph is full the moment the mod starts.
+
+```js
+// system: needs "systemMetrics". One value per second, the last 120 seconds, oldest first.
+dy.system.history.cpu      // number[]   (also .memory, .battery)
+dy.systemPhase             // 0…1 between two samples: pass it to the graph's "phase" so the line slides instead of jumping
+
+dy.render = () => ({ type: "graph", w: 300, h: 80, style: "area", min: 0, max: 100, grid: 2, smooth: true,
+                     phase: dy.systemPhase, values: dy.system.history.cpu });
+
+// your own numbers (network speed, a stock, anything): a rolling buffer
+const net = dy.series("net", { size: 60, interval: 1000 });   // same name = same series
+net.push(42);  net.values();  net.padded();  net.last();  net.min(); net.max(); net.avg(); net.phase();
+dy.series.sample("temp", () => readTemp(), 2000);              // pushes fn() every 2 s
+```
+Use `tick: 10` (or more) for a smooth slide, `tick: 1` is enough if you do not use `phase`. Several lines in one graph: `series: [{values, color}, ...]`.
+A glowing graph (`glow`) is redone every time it changes; put the glow on a small graph or lower the tick.
+
+### Apps: `dy.apps` (permission `apps`)
+Basic, honest information about **any** app, so a mod can show WhatsApp, Discord, Spotify or anything else the same way.
+macOS has no public way to read another app's messages, so Dynawall shows what the system shows: icon, name, running / active
+state and the **Dock badge** (the unread count). Spotify, Music and browsers also carry the track (`nowPlaying`).
+
+```js
+const d = dy.apps.get("discord");   // short name, name or bundle id ("com.hnc.Discord"). Never null.
+// { id, name, installed, running, active, hidden, badge: "3" | null, unread: 3, icon: "@app:com.hnc.Discord",
+//   nowPlaying: DyMedia | null, details: {...} | null, known }
+{ type: "image", src: d.icon, w: 44, h: 44 }              // the real app icon, also when the app is not running
+dy.apps.list();  dy.apps.running();  dy.apps.active;      // in front right now
+dy.apps.known();                                          // short names: whatsapp discord spotify telegram slack signal messages mail music safari chrome …
+dy.apps.onChange(list => { /* an app opened, closed or came to the front, or a badge changed */ });
+dy.apps.open("whatsapp");  dy.apps.hide("discord");       // permission "apps.control"
+```
+* **Badges** need macOS *Accessibility* (Settings > Mods > the mod > "Allow unread badges"). Without it `badge` is `null` and
+  `dy.apps.badgeAccess` is `false`; everything else works.
+* Not running apps are listed (with icon) when they are installed and well known. Any other app: ask for it by bundle id.
+* Native developers can add facts for one app with an `AppDetailProvider` (`AppMonitor.detailProviders`); they appear in `details`.
+* Cost: nothing runs unless a mod with `apps` is on screen; updates come from system notifications, badges are read every 5 s and not while paused.
 
 ### Ports (same as the old API, now in scene mods)
 `dy.ports.media` (`setLocalOffset`, `override`), `dy.ports.lyrics` (`lineAt`, `parseLRC`, `provide`, `setOffset`, `clear`, `retry`, `registerProvider`), `dy.ports.bus`.
@@ -158,8 +202,10 @@ mapping and dithering. The halo is drawn above the node and never touches the cr
   `chroma` 0…1 · `dirt` 0…1 · `tint` colour · `tone` `aces`/`reinhard` · `blend` `add`/`screen`.
 * Only things brighter than `threshold` glow, so a dim colour needs a lower `threshold` (or a higher `intensity`).
 * Budget: at most 4 glowing nodes per mod (each is a Metal layer); extra ones draw plain. Prefer one `glow` on a container.
-* Cost: nothing runs while the node is unchanged. When it changes, the glow is redone, at most as often as
-  Settings > Performance > *Mod animation speed*. Users can also pick the glow quality or switch every glow off there.
+* Cost: nothing runs while the node is unchanged. When it changes, the glow is redone in the same frame as the node
+  (Settings > Performance > *Glow follows fast motion*, on by default), so a halo never trails behind a fast-moving
+  object. With that switched off it is redone at most as often as *Mod animation speed*. Users can also pick the glow
+  quality or switch every glow off there.
 * Glass inside a glowing node is not part of the glow (system glass cannot be captured); its text glows in `color`.
 
 ## Efficiency rules (why mods stay cheap)

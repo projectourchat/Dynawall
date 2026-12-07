@@ -72,6 +72,7 @@ final class ScriptedModHost: ObservableObject {
 
     private let queue: DispatchQueue
     private let usesAudio: Bool
+    private let usesApps: Bool
 
     // queue-confined
     private var js: JSContext?
@@ -95,9 +96,11 @@ final class ScriptedModHost: ObservableObject {
         self.instanceID = instanceID
         self.perms = p
         self.usesAudio = p.contains("audio")
+        self.usesApps = p.contains("apps")
         self.queue = DispatchQueue(label: "dynawall.mod." + mod.id, qos: .userInitiated)
         ModBus.shared.add(self)
         if usesAudio { AudioSpectrumProvider.shared.retain() }
+        if usesApps { AppMonitor.shared.retain() }
         observe()
         load()
     }
@@ -109,6 +112,7 @@ final class ScriptedModHost: ObservableObject {
         timers.removeAll()
         js = nil
         if usesAudio { AudioSpectrumProvider.shared.release() }
+        if usesApps { AppMonitor.shared.release() }
     }
 
     // MARK: configuration from the view (main)
@@ -143,6 +147,11 @@ final class ScriptedModHost: ObservableObject {
 
         let sys = SystemMonitor.shared
         sys.$paused.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.pausedChanged() }.store(in: &bag)
+        if usesApps {
+            AppMonitor.shared.changed.receive(on: DispatchQueue.main)
+                .sink { [weak self] in self?.appsChanged() }.store(in: &bag)
+            appsChanged()
+        }
         if perms.contains("systemMetrics") {
             sys.$stats.removeDuplicates().receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.systemChanged() }.store(in: &bag)
@@ -202,7 +211,15 @@ final class ScriptedModHost: ObservableObject {
         if let b = s.battery { d["battery"] = fin(b) }
         if let t = s.trashItems { d["trashItems"] = t }
         if let t = s.trashBytes { d["trashBytes"] = t }
+        var hist: [String: Any] = [:]
+        for (k, v) in SystemMonitor.shared.history { hist[k] = v.suffix(120).map { fin($0) } }
+        d["history"] = hist
         pending["system"] = d
+        requestCycle()
+    }
+
+    private func appsChanged() {
+        pending["apps"] = AppMonitor.shared.payload
         requestCycle()
     }
 
@@ -438,6 +455,14 @@ final class ScriptedModHost: ObservableObject {
             return 1
         }
         put("player", unsafeBitCast(player, to: AnyObject.self))
+
+        let appControl: @convention(block) (String?, String?) -> Double = { [weak self] cmd, id in
+            guard let self = self, self.perms.contains("apps.control"), let cmd = cmd, let id = id, !id.isEmpty,
+                  id.count < 200 else { return 0 }
+            DispatchQueue.main.async { AppMonitor.shared.perform(cmd, bundleID: id) }
+            return 1
+        }
+        put("appControl", unsafeBitCast(appControl, to: AnyObject.self))
 
         let busPublish: @convention(block) (String?, String?) -> Void = { [weak self] topic, json in
             guard let self = self, self.perms.contains("bus"), let topic = topic, let json = json,

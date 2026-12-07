@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """dymod — command line tools for Dynawall mods (.dymod).
 
-  dymod new <id> [--template clock|player|lyrics|spectrum] [--dir DIR]   create a starter mod
+  dymod new <id> [--template clock|player|lyrics|spectrum|showcase] [--dir DIR]   create a starter mod
   dymod check <folder>                                                   validate a mod
   dymod pack <folder> [-o file.dymod]                                    check + build the .dymod to share
   dymod link <folder>                                                    install a folder live (edits apply at once)
@@ -14,10 +14,10 @@ import json, os, re, shutil, subprocess, sys, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODS = os.environ.get("DYNAWALL_MODS") or os.path.expanduser("~/Library/Application Support/Dynawall/Mods")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-PERMS = {"audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus"}
+PERMS = {"audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus", "apps", "apps.control"}
 OPT_TYPES = {"color", "number", "bool", "text", "choice", "font"}
-NODE_TYPES = {"stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "spacer", "for"}
-API_LEVEL = 3
+NODE_TYPES = {"stack", "hstack", "vstack", "zstack", "text", "image", "shape", "bars", "progress", "canvas", "graph", "gauge", "spacer", "for"}
+API_LEVEL = 4   # keep equal to ModLibrary.apiLevel (Sources/Dynawall/ModDev.swift)
 
 
 def fail(msg):
@@ -78,7 +78,7 @@ def check(folder, quiet=False):
         r = subprocess.run(["node", "--check", os.path.join(folder, script)], capture_output=True, text=True)
         if r.returncode != 0:
             problems.append(f"{script} has a syntax error:\n" + r.stderr.strip())
-    if "network" in m.get("permissions", []) or "bus" in m.get("permissions", []) or "media.control" in m.get("permissions", []) or "lyrics.write" in m.get("permissions", []):
+    if any(p in m.get("permissions", []) for p in ("network", "bus", "media.control", "lyrics.write", "apps", "apps.control")):
         warnings.append("this mod asks the user for permission on import: keep permissions to what it really needs")
     if not quiet:
         for w in warnings:

@@ -53,7 +53,20 @@ type DyOp =
   | { op: "text"; x: number; y: number; text: string; size?: number; color?: DyColor; weight?: string; align?: "leading" | "center" | "trailing"; a?: number };
 interface DyCanvas extends DyStyle { type: "canvas"; /** "px" (default) or "norm" (0…1 of the node's size) */ unit?: "px" | "norm"; ops: DyOp[] }
 interface DySpacer extends DyStyle { type: "spacer" }
-type DyNode = DyStack | DyText | DyImage | DyShape | DyBars | DyProgress | DyCanvas | DySpacer;
+interface DyGraphSeries { values: number[]; color?: DyColor; style?: "line" | "area" | "step" | "bars"; lineWidth?: number }
+/** A realtime graph. Give it `values` (one line) or `series` (up to 8 lines). Give it a w and h. */
+interface DyGraph extends DyStyle {
+  type: "graph";
+  values?: number[]; series?: DyGraphSeries[];
+  style?: "line" | "area" | "step" | "bars"; color?: DyColor; lineWidth?: number;
+  /** fixed value range; without them the range follows the data (starting at 0 for positive data) */ min?: number; max?: number;
+  /** 0…1: slides the graph left between two samples so it moves smoothly. Use dy.systemPhase or series.phase() */ phase?: number;
+  /** number of horizontal guide lines (0…12) */ grid?: number; gridColor?: DyColor;
+  smooth?: boolean; /** mark the newest value */ dot?: boolean; /** area fill strength 0…1 (default 0.4) */ fillOpacity?: number;
+}
+/** A circular gauge: a 270° arc, or a full ring. */
+interface DyGauge extends DyStyle { type: "gauge"; value: number; style?: "arc" | "ring"; color?: DyColor; track?: DyColor; thickness?: number }
+type DyNode = DyStack | DyText | DyImage | DyShape | DyBars | DyProgress | DyCanvas | DyGraph | DyGauge | DySpacer;
 
 interface DyMedia {
   source: string; app: string; kind: "audio" | "video"; title: string; artist: string; album: string;
@@ -65,9 +78,48 @@ interface DyLyricLine { t: number; text: string }
 interface DyLyrics { trackID: string; synced: boolean; instrumental: boolean; lines: DyLyricLine[]; plain: string; source: string; duration: number; offset: number }
 interface DyLyric { synced: boolean; index: number; text: string; prev: string; next: string; start: number; end: number; progress: number }
 interface DyAudio { /** 64 bands, 0…1 */ bands: number[]; level: number; bass: number; mid: number; treble: number }
-interface DySystem { cpu?: number; memory?: number; battery?: number; charging?: boolean; trashItems?: number; trashBytes?: number }
+interface DySystem {
+  cpu?: number; memory?: number; battery?: number; charging?: boolean; trashItems?: number; trashBytes?: number;
+  /** the last 120 seconds, oldest first, one value per second; already full when the mod starts */
+  history?: { cpu: number[]; memory: number[]; battery?: number[] };
+}
+/** A rolling buffer of numbers for realtime graphs. */
+interface DySeries {
+  readonly name: string; readonly size: number;
+  push(value: number): DySeries;
+  /** the values pushed so far (at most `size`) */ values(): number[];
+  /** always `size` values; slots that have no sample yet repeat the oldest value */ padded(): number[];
+  last(): number; min(): number; max(): number; avg(): number; clear(): DySeries;
+  /** 0…1: how far we are into the current sample interval; give it to a graph's `phase` */ phase(): number;
+  /** fill from saved values */ seed(values: number[], at?: number): DySeries;
+}
+interface DySeriesFactory {
+  (name: string, opts?: { size?: number; interval?: number }): DySeries;
+  has(name: string): boolean; drop(name: string): void;
+  /** calls fn every `ms` (default 1000) and pushes what it returns */ sample(name: string, fn: () => number | null | undefined, ms?: number, opts?: { size?: number }): DySeries;
+}
+interface DyApp {
+  /** bundle id, e.g. "com.hnc.Discord" */ id: string; name: string;
+  installed: boolean; running: boolean; /** in front right now */ active: boolean; hidden: boolean;
+  /** what the Dock shows on the icon ("3", "•"), or null. Needs Accessibility (dy.apps.badgeAccess) */ badge: string | null;
+  /** the badge as a number: 0 = none, 1 for a dot */ unread: number;
+  /** use as an image src; works for apps that are not running too */ icon: string;
+  /** the track, when this app is what dy.media comes from (Spotify, Music, a browser tab) */ nowPlaying: DyMedia | null;
+  /** extra facts from a native AppDetailProvider, if one exists for this app */ details: Record<string, any> | null;
+  /** false when Dynawall has no entry for it (then only id, name, icon and installed:false are meaningful) */ known: boolean;
+}
+interface DyApps {
+  /** one app by bundle id, name or short name ("discord", "whatsapp", "spotify"…). Never null. */ get(query: string): DyApp;
+  /** running apps plus the well-known installed ones */ list(): DyApp[]; running(): DyApp[];
+  /** the app in front, or null */ readonly active: DyApp | null;
+  /** true when macOS Accessibility is allowed (needed for badges) */ readonly badgeAccess: boolean;
+  /** the short names get() understands */ known(): Record<string, string>;
+  onChange(fn: (apps: DyApp[]) => void): DyUnsub;
+  /** needs "apps.control" */ open(query: string): boolean;
+  /** needs "apps.control" */ hide(query: string): boolean;
+}
 interface DyHttpResponse { ok: boolean; status: number; text: string; json(): any }
-type DyEvent = "ready" | "tick" | "media" | "track" | "play" | "pause" | "seek" | "lyrics" | "lyricsState" | "line" | "options" | "paused";
+type DyEvent = "ready" | "tick" | "media" | "track" | "play" | "pause" | "seek" | "lyrics" | "lyricsState" | "line" | "options" | "paused" | "system" | "apps";
 type DyUnsub = () => void;
 
 interface Dy {
@@ -84,6 +136,9 @@ interface Dy {
   /** needs "audio" in permissions */ audio: DyAudio | null;
   /** needs "systemMetrics" in permissions */ system: DySystem;
   time: Date;
+  /** 0…1 progress to the next system sample (once per second); give it to a graph's `phase` */ readonly systemPhase: number;
+  /** needs "apps": installed / running apps, icons, Dock badges */ apps: DyApps;
+  /** rolling number buffers for realtime graphs */ series: DySeriesFactory;
   paused: boolean;
   vars: Record<string, any>;
   /** return the scene to draw; called every tick and after every change */ render?: (dy: Dy) => DyNode | null | undefined;

@@ -10,6 +10,7 @@
   var httpWait = {}, httpSeq = 1, busSubs = {}, store = {}, started = false, lastGood = "null";
   var compiled = null, providers = [], providerTried = "", localOffset = 0, override = null;
   var rawMedia = null, rawPosAt = 0, rawLyrics = null, lyricKey = "none";
+  var rawApps = null, sysAt = 0, seriesMap = {};
 
   function str(a) {
     if (typeof a === "string") return a;
@@ -324,6 +325,127 @@
     lyrics: lyricsPort, bus: dy.bus
   };
 
+
+  // ---------- series: rolling history for realtime graphs ----------
+  // dy.series("cpu", {size: 120, interval: 1000}) -> a ring buffer. Push samples, hand .values() to a "graph" node.
+  // .phase() (0..1) is how far we are into the current sample interval: give it to the graph's "phase" so the line
+  // slides smoothly between samples instead of jumping once per sample.
+  function Series(name, size, interval) {
+    this.name = name; this.size = size; this.interval = interval; this.data = []; this.at = 0;
+  }
+  Series.prototype.push = function (v) {
+    v = +v; if (!isFinite(v)) v = 0;
+    this.data.push(v); if (this.data.length > this.size) this.data.splice(0, this.data.length - this.size);
+    this.at = Date.now(); return this;
+  };
+  Series.prototype.values = function () { return this.data.slice(); };
+  Series.prototype.padded = function () {   // always `size` values, older slots filled with the first sample
+    var d = this.data, out = [], fill = d.length ? d[0] : 0;
+    for (var i = d.length; i < this.size; i++) out.push(fill);
+    return out.concat(d);
+  };
+  Series.prototype.last = function () { return this.data.length ? this.data[this.data.length - 1] : 0; };
+  Series.prototype.min = function () { return this.data.length ? Math.min.apply(null, this.data) : 0; };
+  Series.prototype.max = function () { return this.data.length ? Math.max.apply(null, this.data) : 0; };
+  Series.prototype.avg = function () { var n = this.data.length, t = 0; for (var i = 0; i < n; i++) t += this.data[i]; return n ? t / n : 0; };
+  Series.prototype.clear = function () { this.data = []; this.at = 0; return this; };
+  Series.prototype.phase = function () {
+    if (!this.at || !(this.interval > 0)) return 0;
+    return Math.min(1, Math.max(0, (Date.now() - this.at) / this.interval));
+  };
+  Series.prototype.seed = function (arr, at) {
+    this.data = (arr || []).map(function (v) { v = +v; return isFinite(v) ? v : 0; }).slice(-this.size);
+    this.at = at || Date.now(); return this;
+  };
+  dy.series = function (name, opts) {
+    name = String(name); opts = opts || {};
+    var size = Math.max(2, Math.min(1000, Math.floor(opts.size || 120))), interval = +opts.interval || 1000;
+    var s = seriesMap[name];
+    if (!s) { s = seriesMap[name] = new Series(name, size, interval); }
+    else { s.size = size; s.interval = interval; if (s.data.length > size) s.data.splice(0, s.data.length - size); }
+    return s;
+  };
+  dy.series.has = function (name) { return !!seriesMap[String(name)]; };
+  dy.series.drop = function (name) { delete seriesMap[String(name)]; };
+  /** One-call helper: sample `fn()` into a series every `ms` (default 1000) and return the series. */
+  dy.series.sample = function (name, fn, ms, opts) {
+    opts = opts || {}; ms = Math.max(50, +ms || 1000); opts.interval = ms;
+    var s = dy.series(name, opts);
+    G.setInterval(function () { var v; try { v = fn(); } catch (e) { once("sample:" + name, "series sample '" + name + "' failed: " + str(e)); return; } if (v != null) s.push(v); }, ms);
+    return s;
+  };
+
+  // ---------- system history (the app keeps the last minutes, so graphs are full the moment a mod starts) ----------
+  // dy.system.history = {cpu: [...], memory: [...], battery: [...]} (oldest first, one value per second);
+  // dy.system.historyPhase = 0..1 progress to the next sample (feed it to a graph's "phase").
+  Object.defineProperty(dy, "systemPhase", {
+    get: function () { return sysAt ? Math.min(1, Math.max(0, (Date.now() - sysAt) / 1000)) : 0; }
+  });
+
+  // ---------- apps: basic info about any app (needs "apps"; open / hide need "apps.control") ----------
+  var APP_ALIASES = {
+    whatsapp: "net.whatsapp.WhatsApp", discord: "com.hnc.Discord", spotify: "com.spotify.client", telegram: "ru.keepcoder.Telegram",
+    slack: "com.tinyspeck.slackmacgap", signal: "org.whispersystems.signal-desktop", messages: "com.apple.MobileSMS", mail: "com.apple.mail",
+    music: "com.apple.Music", safari: "com.apple.Safari", chrome: "com.google.Chrome", firefox: "org.mozilla.firefox", brave: "com.brave.Browser",
+    arc: "company.thebrowser.Browser", edge: "com.microsoft.edgemac", teams: "com.microsoft.teams2", zoom: "us.zoom.xos", notion: "notion.id",
+    obsidian: "md.obsidian", vscode: "com.microsoft.VSCode", xcode: "com.apple.dt.Xcode", terminal: "com.apple.Terminal", finder: "com.apple.finder",
+    calendar: "com.apple.iCal", notes: "com.apple.Notes", facetime: "com.apple.FaceTime", steam: "com.valvesoftware.steam", twitter: "com.twitter.twitter-mac",
+    x: "com.twitter.twitter-mac", messenger: "com.facebook.archon", instagram: "com.burbn.instagram", line: "jp.naver.line.mac", wechat: "com.tencent.xinWeChat"
+  };
+  function appKey(q) {
+    q = String(q == null ? "" : q).trim(); var low = q.toLowerCase();
+    return APP_ALIASES[low] || q;
+  }
+  function blankApp(q) {
+    var id = appKey(q);
+    return { id: id, name: String(q || ""), installed: false, running: false, active: false, hidden: false, badge: null, unread: 0, icon: "@app:" + id, nowPlaying: null, details: null, known: false };
+  }
+  function findApp(q) {
+    var id = appKey(q), low = String(q == null ? "" : q).toLowerCase(), list = rawApps ? rawApps.list : [];
+    var hit = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) { hit = list[i]; break; }
+      if (!hit && String(list[i].name).toLowerCase() === low) hit = list[i];
+    }
+    if (!hit) return blankApp(q);
+    var o = {}; for (var k in hit) o[k] = hit[k];
+    o.icon = "@app:" + o.id; o.known = true;
+    if (o.badge === undefined) o.badge = null;
+    if (o.details === undefined) o.details = null;
+    var b = o.badge, n = parseInt(b, 10);
+    o.unread = isFinite(n) && n > 0 ? n : (b ? 1 : 0);
+    var m = dy.media;
+    o.nowPlaying = m && (m.app === o.name || (m.bundle && m.bundle === o.id)) ? m : null;
+    return o;
+  }
+  function needApps(fn, fallback) {
+    return function () {
+      if (!has("apps")) { once("perm:apps", "dy.apps needs the 'apps' permission in manifest.json"); return typeof fallback === "function" ? fallback.apply(null, arguments) : fallback; }
+      return fn.apply(null, arguments);
+    };
+  }
+  function appCmd(cmd) {
+    return function (q) {
+      if (!has("apps.control")) { once("perm:apps.control", "dy.apps." + cmd + " needs the 'apps.control' permission in manifest.json"); return false; }
+      return !!N.appControl(cmd, appKey(q));
+    };
+  }
+  dy.apps = {
+    /** Everything Dynawall knows about one app. Always returns an object (installed:false when unknown). `q`: bundle id, name or a short name like "discord". */
+    get: needApps(findApp, blankApp),
+    /** Running apps, plus the well-known apps that are installed (dy.apps.known). */
+    list: needApps(function () { return rawApps ? rawApps.list.map(function (a) { return findApp(a.id); }) : []; }, []),
+    running: needApps(function () { return (rawApps ? rawApps.list : []).filter(function (a) { return a.running; }).map(function (a) { return findApp(a.id); }); }, []),
+    /** The app in front right now, or null. */
+    get active() { return has("apps") && rawApps && rawApps.active ? findApp(rawApps.active) : null; },
+    /** true when macOS Accessibility is allowed, so Dock badges (unread counts) can be read. */
+    get badgeAccess() { return !!(rawApps && rawApps.badgeAccess); },
+    /** Short names accepted by get(): {discord: "com.hnc.Discord", ...} */
+    known: function () { var o = {}; for (var k in APP_ALIASES) o[k] = APP_ALIASES[k]; return o; },
+    onChange: function (fn) { return on("apps", fn); },
+    open: appCmd("open"), hide: appCmd("hide")
+  };
+
   // ---------- scene compiler: "=expression" strings, "when", "for" ----------
   var exprCache = {};
   function exprFn(src) {
@@ -376,6 +498,21 @@
     try { var f = compileNode(JSON.parse(json)); compiled = function () { var out = []; f({}, out); return out[0] || null; }; }
     catch (e) { once("scene", "scene.json could not be loaded: " + str(e)); }
   };
+  // A tree built in dy.render may use "when" like scene.json does: nodes whose "when" is falsy are dropped.
+  function prune(n) {
+    if (!n || typeof n !== "object") return n;
+    if (Array.isArray(n.children)) {
+      var out = [];
+      for (var i = 0; i < n.children.length; i++) {
+        var c = n.children[i];
+        if (c && typeof c === "object" && "when" in c && !c.when) continue;
+        out.push(prune(c));
+      }
+      n.children = out;
+    }
+    if ("when" in n) delete n.when;
+    return n;
+  }
   G.__dyNoop = function () {};
   G.__dyInit = function (json) {
     var s = JSON.parse(json);
@@ -390,7 +527,8 @@
       dy.options = s.options; if (changed && started) emit("options", dy.options);
     }
     if (s.size) dy.size = s.size;
-    if (s.system) dy.system = s.system;
+    if (s.system) { dy.system = s.system; sysAt = Date.now(); if (started) emit("system", dy.system); }
+    if ("apps" in s) { rawApps = s.apps; if (started && has("apps")) emit("apps", dy.apps.list()); }
     if (s.paused !== undefined) { var was = dy.paused; dy.paused = !!s.paused; if (started && was !== dy.paused) emit("paused", dy.paused); }
     if ("media" in s) setMedia(s.media);
     if ("lyrics" in s) { rawLyrics = s.lyrics; dy.lyrics = rawLyrics ? applyFilter("lyrics", rawLyrics, dy.media) : null; if (started) emit("lyrics", dy.lyrics); }
@@ -410,6 +548,7 @@
       if (!started) { started = true; emit("ready"); }
       if (t) emit("tick", { media: dy.media, lyric: dy.lyric, time: dy.time });
       var tree = typeof dy.render === "function" ? dy.render(dy) : (compiled ? compiled() : null);
+      if (tree && typeof dy.render === "function") tree = ("when" in tree && !tree.when) ? null : prune(tree);
       var s = JSON.stringify(tree === undefined ? null : tree);
       lastGood = s; return s;
     } catch (e) { once("step:" + (e && e.message), "error: " + str(e)); return lastGood; }

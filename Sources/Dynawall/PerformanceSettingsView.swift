@@ -46,6 +46,7 @@ struct PerformanceSettingsView: View {
                             Text("Balanced").tag("balanced")
                             Text("Crisp").tag("crisp")
                         }
+                        Toggle("Glow follows fast motion (no trailing halo)", isOn: $store.perf.glowFollow)
                         Text("A GPU bloom some mods ask for. It only runs when the mod's picture changes, never while it is still. Off ignores every mod's glow.")
                             .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         Text("All native widgets, panels, and mods use macOS system materials (NSVisualEffectView). WindowServer performs a single-pass GPU-accelerated backdrop blur with its own caching. Animation rate below applies to particle / visualizer mods.")

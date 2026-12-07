@@ -19,8 +19,8 @@
     "tick": { "type": "number", "minimum": 0, "default": 1, "description": "Updates per second. 0 = only when data changes. Capped by Settings > Performance." },
     "permissions": {
       "type": "array", "uniqueItems": true,
-      "items": { "enum": ["audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus"] },
-      "description": "audio / systemMetrics: read live data. network: dy.http. media.control: dy.player. lyrics.write: change lyrics for every mod. bus: talk to other mods. Anything but audio/systemMetrics asks the user on import."
+      "items": { "enum": ["audio", "systemMetrics", "network", "media.control", "lyrics.write", "bus", "apps", "apps.control"] },
+      "description": "audio / systemMetrics: read live data. network: dy.http. media.control: dy.player. lyrics.write: change lyrics for every mod. bus: talk to other mods. apps: dy.apps (installed / running apps, icons, Dock badges). apps.control: dy.apps.open / hide. Anything but audio/systemMetrics asks the user on import."
     },
     "glass": { "description": "Default glass look: a style name or an object", "oneOf": [{ "enum": ["frosted", "bright", "liquid"] }, { "type": "object" }] },
     "glow": {

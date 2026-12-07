@@ -1,0 +1,15 @@
+{
+  "id": "{{id}}", "name": "{{name}}", "author": "you", "version": "1.0",
+  "kind": "scene", "api": 4,
+  "width": 480, "height": 270,
+  "tick": 10,
+  "permissions": ["systemMetrics", "apps"],
+  "glass": "frosted",
+  "options": [
+    { "id": "accent", "label": "Accent", "type": "color", "default": "#7AE7FF" },
+    { "id": "style", "label": "Graph style", "type": "choice", "default": "area", "choices": ["area|Area", "line|Line", "step|Steps", "bars|Bars"] },
+    { "id": "smooth", "label": "Smooth curves", "type": "bool", "default": true },
+    { "id": "glow", "label": "Glow the graph", "type": "bool", "default": false },
+    { "id": "apps", "label": "Apps to show (comma separated)", "type": "text", "default": "discord, whatsapp, spotify, telegram" }
+  ]
+}

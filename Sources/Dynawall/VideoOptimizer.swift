@@ -21,10 +21,13 @@ struct PerfSettings: Codable, Equatable {
     var modFPS: Double = 30
     /// Deep Glow for mods: "off" | "efficient" | "balanced" | "crisp" (pixels per point of the glow's working size).
     var glowQuality = "balanced"
+    /// Deep Glow redraws in the same frame as the node it belongs to and never waits for a fixed frame rate, so the halo
+    /// does not trail behind fast-moving things. Off = the older, calmer behaviour (halo may lag a frame or two).
+    var glowFollow = true
 
     init() {}
     enum CodingKeys: String, CodingKey {
-        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, modFPS, glowQuality
+        case quality, codec, pauseWhenCovered, pauseOnBattery, pauseInLowPower, tintSyncSeconds, modFPS, glowQuality, glowFollow
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -36,6 +39,7 @@ struct PerfSettings: Codable, Equatable {
         tintSyncSeconds = try c.decodeIfPresent(Double.self, forKey: .tintSyncSeconds) ?? 5
         modFPS = try c.decodeIfPresent(Double.self, forKey: .modFPS) ?? 30
         glowQuality = try c.decodeIfPresent(String.self, forKey: .glowQuality) ?? "balanced"
+        glowFollow = try c.decodeIfPresent(Bool.self, forKey: .glowFollow) ?? true
     }
 }
 
